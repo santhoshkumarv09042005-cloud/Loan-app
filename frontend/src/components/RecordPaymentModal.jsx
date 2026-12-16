@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, CheckCircle2, Copy, Check } from 'lucide-react';
+import { X, CheckCircle2, Copy, Check, IndianRupee } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR } from '../i18n/translations';
 
-export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecorded }) {
+export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecorded, lang = 'en' }) {
   const [loans, setLoans] = useState([]);
   const [loanId, setLoanId] = useState(preselectedLoanId ? String(preselectedLoanId) : '');
   const [amount, setAmount] = useState('');
@@ -60,17 +60,22 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>
-            {receipt ? 'Bilingual Payment Receipt' : 'Record Payment'}
-          </h2>
-          <button className="btn btn-secondary btn-sm" onClick={onClose}><X size={16} /></button>
+        <div className="modal-header">
+          <div>
+            <h2 className="modal-title">
+              <IndianRupee size={20} style={{ color: 'var(--primary)', verticalAlign: '-4px', marginRight: 6 }} />
+              {receipt
+                ? (lang === 'ta' ? 'இருமொழி வசூல் ரசீது' : 'Bilingual Payment Receipt')
+                : (lang === 'ta' ? 'தவணை பதிவு செய்' : 'Record Payment')}
+            </h2>
+          </div>
+          <button className="btn btn-secondary btn-sm btn-icon" onClick={onClose}><X size={16} /></button>
         </div>
 
         {!receipt ? (
           <form onSubmit={handleSubmit}>
             <div className="form-group">
-              <label className="form-label">Select Active / Overdue Loan *</label>
+              <label className="form-label">{lang === 'ta' ? 'செயலில் உள்ள கடன் தேர்வு *' : 'Select Active / Overdue Loan *'}</label>
               <select className="select" value={loanId} onChange={(e) => handleLoanChange(e.target.value)} required>
                 {loans.map((l) => (
                   <option key={l.id} value={l.id}>
@@ -82,67 +87,74 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
 
             <div className="grid-12" style={{ gap: 12 }}>
               <div className="col-6 form-group">
-                <label className="form-label">Amount Received (₹) *</label>
+                <label className="form-label">{lang === 'ta' ? 'பெறப்பட்ட தொகை (₹) *' : 'Amount Received (₹) *'}</label>
                 <input type="number" className="input tabular" value={amount} onChange={(e) => setAmount(e.target.value)} required min={1} />
               </div>
               <div className="col-6 form-group">
-                <label className="form-label">Payment Mode</label>
+                <label className="form-label">{lang === 'ta' ? 'வசூல் முறை' : 'Payment Mode'}</label>
                 <select className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
                   <option value="UPI">UPI</option>
-                  <option value="Cash">Cash</option>
+                  <option value="Cash">{lang === 'ta' ? 'பணம்' : 'Cash'}</option>
                   <option value="NEFT">NEFT / IMPS</option>
-                  <option value="Cheque">Cheque</option>
+                  <option value="Cheque">{lang === 'ta' ? 'காசோலை' : 'Cheque'}</option>
                 </select>
               </div>
               <div className="col-6 form-group">
-                <label className="form-label">Payment Date</label>
+                <label className="form-label">{lang === 'ta' ? 'தேதி' : 'Payment Date'}</label>
                 <input type="date" className="input" value={payDate} onChange={(e) => setPayDate(e.target.value)} />
               </div>
               <div className="col-6 form-group">
-                <label className="form-label">UTR / Reference No.</label>
+                <label className="form-label">{lang === 'ta' ? 'UTR / குறிப்பு எண்' : 'UTR / Reference No.'}</label>
                 <input className="input" value={refNo} onChange={(e) => setRefNo(e.target.value)} placeholder="e.g., UPI/6301198223" />
               </div>
               <div className="col-12 form-group">
-                <label className="form-label">Notes</label>
-                <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional collection note" />
+                <label className="form-label">{lang === 'ta' ? 'குறிப்புகள்' : 'Notes'}</label>
+                <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={lang === 'ta' ? 'விரும்பினால் குறிப்பு' : 'Optional collection note'} />
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" onClick={onClose}>{lang === 'ta' ? 'ரத்து' : 'Cancel'}</button>
               <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting ? 'Recording...' : 'Save Payment & Generate Receipt'}
+                {submitting
+                  ? (lang === 'ta' ? 'பதிவு செய்யப்படுகிறது...' : 'Recording...')
+                  : (lang === 'ta' ? 'சேமி & ரசீது உருவாக்கு' : 'Save Payment & Generate Receipt')}
               </button>
             </div>
           </form>
         ) : (
           <div>
-            <div style={{ padding: 14, borderRadius: 'var(--radius)', background: 'var(--success-tint)', color: 'var(--on-success-tint)', display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+            <div className="alert alert-success" style={{ marginBottom: 16 }}>
               <CheckCircle2 size={20} />
               <div>
-                <strong>Payment Recorded!</strong> Receipt <strong>{receipt.payment.receipt_number}</strong>
+                <strong>{lang === 'ta' ? 'வசூல் பதிவாகியது!' : 'Payment Recorded!'}</strong>{' '}
+                {lang === 'ta' ? 'ரசீது' : 'Receipt'} <strong>{receipt.payment.receipt_number}</strong>
               </div>
             </div>
 
-            <div className="split-row" style={{ marginBottom: 16, padding: 12, background: 'var(--surface-subtle)', borderRadius: 'var(--radius)' }}>
-              <div className="split-item">
-                <span className="split-label">Principal Credited</span>
-                <span className="split-value tabular" style={{ color: 'var(--primary)' }}>{formatINR(receipt.payment.principal_component)}</span>
-              </div>
-              <div className="split-item">
-                <span className="split-label">Interest Credited</span>
-                <span className="split-value tabular" style={{ color: 'var(--warning)' }}>{formatINR(receipt.payment.interest_component)}</span>
-              </div>
-              <div className="split-item">
-                <span className="split-label">Remaining Principal</span>
-                <span className="split-value tabular">{formatINR(receipt.remaining_principal)}</span>
+            <div className="callout callout-neutral" style={{ marginBottom: 16 }}>
+              <div className="split-row">
+                <div className="split-item">
+                  <span className="split-label">{lang === 'ta' ? 'அசல் வரவு' : 'Principal Credited'}</span>
+                  <span className="split-value tabular text-primary-accent">{formatINR(receipt.payment.principal_component)}</span>
+                </div>
+                <div className="split-item">
+                  <span className="split-label">{lang === 'ta' ? 'வட்டி வரவு' : 'Interest Credited'}</span>
+                  <span className="split-value tabular text-warning">{formatINR(receipt.payment.interest_component)}</span>
+                </div>
+                <div className="split-item">
+                  <span className="split-label">{lang === 'ta' ? 'மீதமுள்ள அசல்' : 'Remaining Principal'}</span>
+                  <span className="split-value tabular">{formatINR(receipt.remaining_principal)}</span>
+                </div>
               </div>
             </div>
 
-            <label className="form-label">Shareable Bilingual Receipt (English + தமிழ்)</label>
-            <textarea className="textarea tamil-text" readOnly rows={4} value={receipt.bilingual_receipt} />
+            <div className="form-group">
+              <label className="form-label">{lang === 'ta' ? 'பகிரக்கூடிய இருமொழி ரசீது (English + தமிழ்)' : 'Shareable Bilingual Receipt (English + தமிழ்)'}</label>
+              <textarea className="textarea tamil-text" readOnly rows={4} value={receipt.bilingual_receipt} />
+            </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 14 }}>
+            <div className="modal-footer">
               <button
                 className="btn btn-secondary"
                 onClick={() => {
@@ -150,10 +162,10 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
                   setCopied(true);
                 }}
               >
-                {copied ? <Check size={16} color="var(--success)" /> : <Copy size={16} />}
-                {copied ? 'Copied Receipt!' : 'Copy Bilingual Receipt'}
+                {copied ? <Check size={16} style={{ color: 'var(--success)' }} /> : <Copy size={16} />}
+                {copied ? (lang === 'ta' ? 'நகலெடுக்கப்பட்டது!' : 'Copied Receipt!') : (lang === 'ta' ? 'ரசீது நகலெடு' : 'Copy Bilingual Receipt')}
               </button>
-              <button className="btn btn-primary" onClick={onClose}>Done</button>
+              <button className="btn btn-primary" onClick={onClose}>{lang === 'ta' ? 'முடிந்தது' : 'Done'}</button>
             </div>
           </div>
         )}

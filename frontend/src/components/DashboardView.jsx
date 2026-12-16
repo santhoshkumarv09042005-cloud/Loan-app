@@ -1,14 +1,17 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   IndianRupee,
   AlertTriangle,
   CheckCircle2,
-  Users,
-  MessageSquare,
   CalendarClock,
+  MessageSquare,
   ArrowUpRight,
+  TrendingUp,
+  Activity,
 } from 'lucide-react';
 import { formatINR, translations } from '../i18n/translations';
+import { useWorkspace } from '../context/WorkspaceContext';
+import { INR, Money, Skeleton, EmptyState, LineChart, DonutChart, Sparkline } from './ui';
 
 export default function DashboardView({
   data,
@@ -18,118 +21,231 @@ export default function DashboardView({
   onOpenRecordPayment,
   onOpenCreateLoan,
 }) {
+  const { can } = useWorkspace();
   const t = translations[lang];
+
+  // Portfolio trend (synthesized from recent payments to keep logic-free & no mock schema changes)
+  const collectionTrend = useMemo(() => {
+    if (!data?.recent_payments) return [0];
+    const pts = data.recent_payments
+      .slice(0, 7)
+      .map((p) => Number(p.amount || 0))
+      .reverse();
+    return pts.length ? pts : [0];
+  }, [data]);
+
   if (!data) {
-    return <div className="card">Loading portfolio summary...</div>;
+    return (
+      <div className="grid-12">
+        <div className="col-12 page-header">
+          <div className="stack stack-gap-2">
+            <Skeleton width={220} height={26} />
+            <Skeleton width={360} height={14} />
+          </div>
+          <Skeleton width={150} height={36} radius={8} />
+        </div>
+        {[1, 2, 3, 4].map((i) => (
+          <div key={i} className="col-3 card kpi-card" style={{ height: 150 }}>
+            <Skeleton width="55%" height={12} />
+            <Skeleton width="75%" height={28} />
+            <Skeleton width="65%" height={12} />
+          </div>
+        ))}
+        <div className="col-8 card" style={{ height: 300 }}>
+          <Skeleton width="100%" height="100%" radius={10} />
+        </div>
+        <div className="col-4 card" style={{ height: 300 }}>
+          <Skeleton width="100%" height="100%" radius={10} />
+        </div>
+      </div>
+    );
   }
 
   const { kpis, upcoming_dues, recent_payments, pending_promises } = data;
 
+  const collectedPct = kpis.total_disbursed
+    ? Math.round((kpis.total_collected / kpis.total_disbursed) * 100)
+    : 0;
+  const overduePct = kpis.total_outstanding
+    ? Math.round((kpis.overdue_amount / kpis.total_outstanding) * 100)
+    : 0;
+  const expectedCollections = upcoming_dues.reduce((acc, d) => acc + Number(d.total_due || 0), 0);
+
+  // Donut: loan status mix
+  const statusDonut = [
+    { label: t.status.active, value: kpis.active_loans, color: 'var(--success)' },
+    { label: t.status.overdue, value: kpis.overdue_loans, color: 'var(--danger)' },
+    { label: t.status.closed, value: kpis.closed_loans, color: 'var(--text-muted)' },
+  ].filter((d) => d.value > 0);
+
   return (
     <div className="grid-12">
-      {/* Top Action Banner */}
-      <div className="col-12" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+      {/* Editorial header */}
+      <div className="col-12 page-header">
         <div>
-          <h1 style={{ margin: 0, fontSize: 24, fontWeight: 600 }}>
+          <h1 className="page-title tamil-text">
             {lang === 'ta' ? 'கடன் செயல்பாட்டு முகப்பு' : 'Portfolio Overview'}
           </h1>
-          <p className="muted tamil-text" style={{ margin: '4px 0 0', fontSize: 13 }}>
+          <p className="page-subtitle tamil-text">
             {lang === 'ta'
-              ? 'அசல், வட்டி மற்றும் மொத்த நிலுவை விவரங்கள் துல்லியமாக காட்டப்பட்டுள்ளன.'
-              : 'Real-time Principal, Interest & Total Outstanding across all active accounts.'}
+              ? 'அசல், வட்டி மற்றும் நிலுவை விவரங்கள்.'
+              : 'Principal, interest collected, overdue exposure & actionable collections queue.'}
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button className="btn btn-secondary" onClick={onOpenRecordPayment}>
-            <IndianRupee size={16} />
-            {t.actions.recordPayment}
-          </button>
-          <button className="btn btn-primary" onClick={onOpenCreateLoan}>
-            + {t.actions.createLoan}
-          </button>
+        <div className="page-actions">
+          {can('payments', 'create') && (
+            <button className="btn btn-secondary" onClick={onOpenRecordPayment}>
+              <IndianRupee size={15} strokeWidth={1.7} />
+              {t.actions.recordPayment}
+            </button>
+          )}
+          {can('loans', 'create') && (
+            <button className="btn btn-primary" onClick={onOpenCreateLoan}>
+              <span style={{ fontSize: 16, lineHeight: 0 }}>+</span> {t.actions.createLoan}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* KPI Row - Strictly distinguishing Principal, Interest, and Total Outstanding */}
-      <div className="col-3 card">
-        <div className="muted" style={{ fontSize: 12, fontWeight: 600 }}>{t.kpis.totalOutstanding}</div>
-        <div className="tabular" style={{ fontSize: 28, fontWeight: 700, margin: '8px 0 10px', color: 'var(--navy)' }}>
-          {formatINR(kpis.total_outstanding)}
+      {/* KPI row */}
+      <div className="col-3 card kpi-card">
+        <div className="kpi-head">
+          <div>
+            <div className="kpi-label">{lang === 'ta' ? 'வழங்கப்பட்ட அசல்' : 'Principal Disbursed'}</div>
+            <div className="kpi-value"><INR amount={kpis.total_disbursed} /></div>
+          </div>
+          <div className="kpi-icon"><IndianRupee size={17} strokeWidth={1.8} /></div>
         </div>
         <div className="split-row">
           <div className="split-item">
-            <span className="split-label">{lang === 'ta' ? 'அசல்' : 'Principal'}</span>
-            <span className="split-value tabular" style={{ fontSize: 13, color: 'var(--primary)' }}>
-              {formatINR(kpis.principal_outstanding)}
-            </span>
+            <span className="split-label">{lang === 'ta' ? 'அசல் நிலுவை' : 'Principal Out'}</span>
+            <Money amount={kpis.principal_outstanding} tone="outstanding" className="split-value" />
           </div>
           <div className="split-item">
-            <span className="split-label">{lang === 'ta' ? 'வட்டி' : 'Interest'}</span>
-            <span className="split-value tabular" style={{ fontSize: 13, color: 'var(--warning)' }}>
-              {formatINR(kpis.interest_outstanding)}
-            </span>
+            <span className="split-label">{lang === 'ta' ? 'வட்டி நிலுவை' : 'Interest Out'}</span>
+            <Money amount={kpis.interest_outstanding} tone="outstanding" className="split-value" />
           </div>
         </div>
       </div>
 
-      <div className="col-3 card">
-        <div className="muted" style={{ fontSize: 12, fontWeight: 600 }}>{t.kpis.totalCollected}</div>
-        <div className="tabular" style={{ fontSize: 28, fontWeight: 700, margin: '8px 0 10px', color: 'var(--success)' }}>
-          {formatINR(kpis.total_collected)}
+      <div className="col-3 card kpi-card">
+        <div className="kpi-head">
+          <div>
+            <div className="kpi-label">{t.kpis.totalCollected}</div>
+            <div className="kpi-value">
+              <Money amount={kpis.total_collected} tone="received" decimals />
+            </div>
+          </div>
+          <div className="kpi-icon success"><CheckCircle2 size={17} strokeWidth={1.8} /></div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--on-success-tint)' }}>
-          <CheckCircle2 size={14} />
-          <span>{kpis.closed_loans} {lang === 'ta' ? 'கடன்கள் முழுமையாக முடிந்தன' : 'loans fully closed'}</span>
+        <div className="kpi-bar-track">
+          <div className="kpi-bar-fill" style={{ width: `${Math.min(100, collectedPct)}%`, background: 'var(--text-muted)' }} />
         </div>
-      </div>
-
-      <div className="col-3 card">
-        <div className="muted" style={{ fontSize: 12, fontWeight: 600 }}>{t.kpis.overdueAmount}</div>
-        <div className="tabular" style={{ fontSize: 28, fontWeight: 700, margin: '8px 0 10px', color: 'var(--danger)' }}>
-          {formatINR(kpis.overdue_amount)}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--on-danger-tint)' }}>
-          <AlertTriangle size={14} />
-          <span>
-            {kpis.overdue_loans} {lang === 'ta' ? 'கணக்குகள் நிலுவையில்' : 'overdue accounts'} ({kpis.overdue_installments} EMIs)
-          </span>
+        <div className="kpi-foot">
+          <span className="delta delta-up"><TrendingUp size={11} /> {collectedPct}%</span>
+          <span>{kpis.closed_loans} {lang === 'ta' ? 'முடிந்தன' : 'closed'} • {kpis.active_loans} {lang === 'ta' ? 'செயலில்' : 'active'}</span>
         </div>
       </div>
 
-      <div className="col-3 card">
-        <div className="muted" style={{ fontSize: 12, fontWeight: 600 }}>{t.kpis.activeLoans} / {t.kpis.customers}</div>
-        <div className="tabular" style={{ fontSize: 28, fontWeight: 700, margin: '8px 0 10px' }}>
-          {kpis.active_loans + kpis.overdue_loans} <span className="muted" style={{ fontSize: 16, fontWeight: 500 }}>/ {kpis.total_customers}</span>
+      <div className="col-3 card kpi-card">
+        <div className="kpi-head">
+          <div>
+            <div className="kpi-label">{t.kpis.overdueAmount}</div>
+            <div className="kpi-value">
+              <Money amount={kpis.overdue_amount} tone="overdue" decimals />
+            </div>
+          </div>
+          <div className={`kpi-icon ${kpis.overdue_amount > 0 ? 'danger' : 'neutral'}`}>
+            <AlertTriangle size={17} strokeWidth={1.8} />
+          </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--on-surface-muted)' }}>
-          <Users size={14} />
-          <span>{kpis.kyc_verified_count} {lang === 'ta' ? 'KYC சரிபார்க்கப்பட்டது' : 'KYC verified borrowers'}</span>
+        <div className="kpi-bar-track">
+          <div className="kpi-bar-fill" style={{ width: `${Math.min(100, overduePct)}%`, background: 'var(--text-muted)' }} />
+        </div>
+        <div className="kpi-foot">
+          {kpis.overdue_loans} {lang === 'ta' ? 'கணக்குகள்' : 'accounts'} • {kpis.overdue_installments} EMIs
         </div>
       </div>
 
-      {/* Upcoming & Overdue Installments with 1-Click Bilingual Reminder */}
+      <div className="col-3 card kpi-card">
+        <div className="kpi-head">
+          <div>
+            <div className="kpi-label">{lang === 'ta' ? 'எதிர்பார்க்கப்படும் வசூல்' : 'Expected Collections'}</div>
+            <div className="kpi-value"><Money amount={expectedCollections} tone="outstanding" decimals /></div>
+          </div>
+          <div className="kpi-icon"><CalendarClock size={17} strokeWidth={1.8} /></div>
+        </div>
+        <Sparkline data={collectionTrend} width={220} height={36} color="var(--primary)" />
+        <div className="kpi-foot">
+          {upcoming_dues.length} {lang === 'ta' ? 'தவணைகள்' : 'dues'} • {kpis.total_customers} {t.kpis.customers}
+        </div>
+      </div>
+
+      {/* Collection trend chart */}
       <div className="col-8 card">
         <div className="card-header">
           <div>
             <h3 className="card-title">
+              <Activity size={18} style={{ color: 'var(--primary)' }} />
+              {lang === 'ta' ? 'சமீபத்திய வசூல் போக்கு' : 'Recent Collection Trend'}
+            </h3>
+            <div className="card-subtitle">
+              {lang === 'ta' ? 'கடைசி வசூல்களின் தொகை' : 'Latest recorded repayments'}
+            </div>
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={() => onNavigate('payments')}>
+            {lang === 'ta' ? 'அனைத்தும்' : 'View All'} <ArrowUpRight size={14} />
+          </button>
+        </div>
+        <LineChart
+          labels={recent_payments.slice(0, 7).reverse().map((p) => String(p.payment_date || '').slice(5, 10))}
+          series={[{ name: lang === 'ta' ? 'வசூல்' : 'Collected', color: 'var(--primary)', data: collectionTrend }]}
+          height={220}
+          formatValue={(v) => '₹' + (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : v)}
+        />
+      </div>
+
+      {/* Loan status donut */}
+      <div className="col-4 card">
+        <div className="card-header">
+          <h3 className="card-title">
+            <TrendingUp size={18} style={{ color: 'var(--primary)' }} />
+            {lang === 'ta' ? 'கடன் நிலை பகிர்வு' : 'Loan Status Mix'}
+          </h3>
+        </div>
+        <div style={{ padding: '8px 0' }}>
+          <DonutChart
+            data={statusDonut}
+            centerValue={String(kpis.total_loans || 0)}
+            centerLabel={lang === 'ta' ? 'மொத்த கடன்கள்' : 'Total Loans'}
+          />
+        </div>
+      </div>
+
+      {/* Actionable dues queue */}
+      <div className="col-8 card card-flush">
+        <div className="card-header" style={{ margin: 0, padding: 'var(--space-5) var(--space-5) var(--space-3)' }}>
+          <div>
+            <h3 className="card-title">
               {lang === 'ta' ? 'நிலுவை & வரவிருக்கும் தவணைகள்' : 'Actionable Dues & Overdue Queue'}
             </h3>
-            <div className="muted" style={{ fontSize: 12 }}>
-              {lang === 'ta' ? 'வாடிக்கையாளருக்கு உடனடி தமிழ்/ஆங்கில நினைவூட்டல் அனுப்பவும்' : 'Send instant English/Tamil WhatsApp reminders directly from the queue'}
+            <div className="card-subtitle">
+              {lang === 'ta'
+                ? 'வாடிக்கையாளருக்கு உடனடி தமிழ்/ஆங்கில நினைவூட்டல் அனுப்பவும்'
+                : 'Send instant English/Tamil reminders directly from the queue'}
             </div>
           </div>
           <button className="btn btn-ghost btn-sm" onClick={() => onNavigate('loans')}>
             {lang === 'ta' ? 'அனைத்து கடன்கள்' : 'View All Loans'} <ArrowUpRight size={14} />
           </button>
         </div>
-
-        <div className="table-wrap">
+        <div className="table-wrap desktop-table-only">
           <table className="table">
             <thead>
               <tr>
                 <th>{lang === 'ta' ? 'கடன் / வாடிக்கையாளர்' : 'Loan / Borrower'}</th>
                 <th>{lang === 'ta' ? 'தேதி' : 'Due Date'}</th>
-                <th>{lang === 'ta' ? 'அசல் + வட்டி' : 'Principal + Interest'}</th>
+                <th className="num-right">{lang === 'ta' ? 'அசல் + வட்டி' : 'Principal + Interest'}</th>
                 <th>{lang === 'ta' ? 'நிலை' : 'Status'}</th>
                 <th>{lang === 'ta' ? 'தொடர்பு' : 'Action'}</th>
               </tr>
@@ -138,15 +254,15 @@ export default function DashboardView({
               {upcoming_dues.map((d) => (
                 <tr key={d.id}>
                   <td>
-                    <div style={{ fontWeight: 600 }}>{d.loan_number}</div>
-                    <div className="muted tamil-text" style={{ fontSize: 12 }}>
+                    <div className="cell-strong">{d.loan_number}</div>
+                    <div className="cell-sub tamil-text">
                       {lang === 'ta' && d.tamil_name ? d.tamil_name : d.full_name}
                     </div>
                   </td>
                   <td className="tabular">{String(d.due_date).slice(0, 10)}</td>
-                  <td>
-                    <div className="tabular" style={{ fontWeight: 700 }}>{formatINR(d.total_due)}</div>
-                    <div className="muted tabular" style={{ fontSize: 11 }}>
+                  <td className="num-right">
+                    <Money amount={d.total_due} status={d.status} className="cell-strong" />
+                    <div className="cell-sub tabular">
                       P: {formatINR(d.principal_due)} | I: {formatINR(d.interest_due)}
                     </div>
                   </td>
@@ -157,63 +273,88 @@ export default function DashboardView({
                   </td>
                   <td>
                     <button
-                      className="btn btn-secondary btn-sm"
+                      className="btn btn-secondary btn-sm nowrap"
+                      title={t.actions.sendReminder}
                       onClick={() => onOpenQuickReminder(d.loan_id, d.status === 'overdue' ? 'firm' : 'polite')}
                     >
-                      <MessageSquare size={14} />
-                      {t.actions.sendReminder}
+                      <MessageSquare size={14} strokeWidth={1.7} />
+                      <span>{lang === 'ta' ? 'நினைவூட்டு' : 'Remind'}</span>
                     </button>
                   </td>
                 </tr>
               ))}
               {upcoming_dues.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 24 }}>
-                    All installments are up to date!
+                  <td colSpan={5}>
+                    <EmptyState title={lang === 'ta' ? 'அனைத்து தவணைகளும் சரியாக உள்ளன!' : 'All installments are up to date!'} />
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+
+        <div className="mobile-card-list" style={{ padding: '0 var(--space-4) var(--space-4)' }}>
+          {upcoming_dues.length === 0 ? (
+            <EmptyState title={lang === 'ta' ? 'அனைத்து தவணைகளும் சரியாக உள்ளன!' : 'All installments are up to date!'} />
+          ) : (
+            upcoming_dues.map((d) => (
+              <div key={`m-due-${d.id}`} className="list-item">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, marginBottom: 6 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cell-strong">{d.loan_number}</div>
+                    <div className="cell-sub tamil-text">{lang === 'ta' && d.tamil_name ? d.tamil_name : d.full_name}</div>
+                  </div>
+                  <span className={`badge badge-dot badge-${d.status}`}>{t.status[d.status] || d.status}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-inner)' }}>
+                  <div>
+                    <Money amount={d.total_due} status={d.status} className="cell-strong" />
+                    <div className="cell-sub tabular">{String(d.due_date).slice(0, 10)}</div>
+                  </div>
+                  <button
+                    className="btn btn-secondary btn-sm nowrap"
+                    onClick={() => onOpenQuickReminder(d.loan_id, d.status === 'overdue' ? 'firm' : 'polite')}
+                  >
+                    <MessageSquare size={14} strokeWidth={1.7} />
+                    <span>{lang === 'ta' ? 'நினைவூட்டு' : 'Remind'}</span>
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
       </div>
 
-      {/* Right Column: Promise-to-Pay Follow-ups + Recent Payments */}
-      <div className="col-4" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Right column: promises + recent payments */}
+      <div className="col-4 stack stack-gap-4">
         <div className="card">
           <div className="card-header">
-            <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <CalendarClock size={18} color="var(--primary)" />
+            <h3 className="card-title">
+              <CalendarClock size={18} style={{ color: 'var(--primary)' }} />
               {lang === 'ta' ? 'பணம் செலுத்தும் வாக்குறுதிகள்' : 'Promise-to-Pay Follow-ups'}
             </h3>
             <button className="btn btn-ghost btn-sm" onClick={() => onNavigate('communications')}>
-              Hub
+              {lang === 'ta' ? 'மையம்' : 'Hub'}
             </button>
           </div>
           {pending_promises.length === 0 ? (
-            <p className="muted" style={{ fontSize: 13, margin: 0 }}>No pending payment promises.</p>
+            <p className="muted text-sm">{lang === 'ta' ? 'நிலுவை வாக்குறுதிகள் இல்லை.' : 'No pending payment promises.'}</p>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="stack stack-gap-3">
               {pending_promises.map((p) => (
-                <div
-                  key={p.id}
-                  style={{
-                    padding: 12,
-                    borderRadius: 'var(--radius)',
-                    background: 'var(--warning-tint)',
-                    border: '1px solid rgba(157, 109, 40, 0.2)',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600, fontSize: 13 }}>
-                    <span className="tamil-text">{lang === 'ta' && p.tamil_name ? p.tamil_name : p.full_name}</span>
-                    <span className="tabular">{formatINR(p.promised_amount)}</span>
+                <div key={p.id} className={`list-item ${p.status === 'pending' ? 'warning' : ''}`}>
+                  <div className="row row-between">
+                    <span className="font-semibold text-md tamil-text">
+                      {lang === 'ta' && p.tamil_name ? p.tamil_name : p.full_name}
+                    </span>
+                    <Money amount={p.promised_amount} status={p.status || 'pending'} className="font-semibold" />
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--on-warning-tint)', marginTop: 4 }}>
-                    {p.loan_number} • Due {String(p.promised_date).slice(0, 10)}
+                  <div className="row row-between" style={{ marginTop: 6 }}>
+                    <span className="muted text-sm">{p.loan_number}</span>
+                    <span className="badge badge-pending">{lang === 'ta' ? 'தேதி' : 'Due'} {String(p.promised_date).slice(0, 10)}</span>
                   </div>
-                  {p.notes && (
-                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{p.notes}</div>
-                  )}
+                  {p.notes && <div className="muted text-sm" style={{ marginTop: 4 }}>{p.notes}</div>}
                 </div>
               ))}
             </div>
@@ -224,30 +365,19 @@ export default function DashboardView({
           <div className="card-header">
             <h3 className="card-title">{lang === 'ta' ? 'சமீபத்திய வசூல்' : 'Recent Collections'}</h3>
             <button className="btn btn-ghost btn-sm" onClick={() => onNavigate('payments')}>
-              All
+              {lang === 'ta' ? 'அனைத்தும்' : 'All'}
             </button>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="stack stack-gap-3">
             {recent_payments.map((pay) => (
-              <div
-                key={pay.id}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  paddingBottom: 10,
-                  borderBottom: '1px solid var(--border)',
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{pay.full_name}</div>
-                  <div className="muted" style={{ fontSize: 11 }}>
+              <div key={pay.id} className="row row-between" style={{ paddingBottom: 12, borderBottom: '1px solid var(--border-inner)' }}>
+                <div className="stack" style={{ gap: 2 }}>
+                  <div className="font-semibold text-md">{pay.full_name}</div>
+                  <div className="muted text-xs">
                     {pay.receipt_number} • {pay.payment_mode} • {String(pay.payment_date).slice(0, 10)}
                   </div>
                 </div>
-                <div className="tabular" style={{ fontWeight: 700, color: 'var(--success)' }}>
-                  +{formatINR(pay.amount)}
-                </div>
+                <Money amount={pay.amount} tone="received" prefix="+" className="font-semibold" />
               </div>
             ))}
           </div>

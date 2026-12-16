@@ -9,9 +9,11 @@ import {
   ExternalLink,
   CheckCircle2,
   XCircle,
+  Inbox,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
+import { EmptyState } from './ui';
 
 export default function CommHubView({ lang, preselectedLoanId, preselectedTone, refreshKey, onDataChanged }) {
   const t = translations[lang];
@@ -29,7 +31,6 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
   const [breakdown, setBreakdown] = useState(null);
   const [copied, setCopied] = useState(false);
 
-  // Promise-to-Pay fields
   const [promisedAmount, setPromisedAmount] = useState('');
   const [promisedDate, setPromisedDate] = useState('');
   const [saving, setSaving] = useState(false);
@@ -126,29 +127,36 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
     setTimeout(() => setCopied(false), 1800);
   }
 
+  const pendingCount = promises.filter((p) => p.status === 'pending').length;
+
   return (
     <div className="grid-12">
-      <div className="col-12">
-        <h1 style={{ margin: 0, fontSize: 24, fontWeight: 600 }}>
-          {lang === 'ta' ? 'இருமொழி வாடிக்கையாளர் தொடர்பு மையம்' : 'Bilingual Communication Hub & Promise Tracker'}
-        </h1>
-        <p className="muted tamil-text" style={{ margin: '4px 0 0', fontSize: 13 }}>
-          {lang === 'ta'
-            ? 'தமிழ் & ஆங்கிலத்தில் உடனடி WhatsApp/SMS நினைவூட்டல்கள், அழைப்புப் பதிவு மற்றும் பணம் செலுத்தும் வாக்குறுதி கண்காணிப்பு.'
-            : 'Generate instant English / Tamil WhatsApp & SMS reminders, log call outcomes, and track Promise-to-Pay commitments.'}
-        </p>
+      <div className="col-12 page-header">
+        <div>
+          <h1 className="page-title tamil-text">
+            {lang === 'ta' ? 'இருமொழி வாடிக்கையாளர் தொடர்பு மையம்' : 'Bilingual Communication Hub & Promise Tracker'}
+          </h1>
+          <p className="page-subtitle tamil-text">
+            {lang === 'ta'
+              ? 'தமிழ் & ஆங்கிலத்தில் உடனடி WhatsApp/SMS நினைவூட்டல்கள், அழைப்புப் பதிவு மற்றும் பணம் செலுத்தும் வாக்குறுதி கண்காணிப்பு.'
+              : 'Generate instant English / Tamil WhatsApp & SMS reminders, log call outcomes, and track Promise-to-Pay commitments.'}
+          </p>
+        </div>
+        <div className="page-actions">
+          <span className="pill-meta pill-meta-warning">{pendingCount} {lang === 'ta' ? 'நிலுவை வாக்குறுதிகள்' : 'pending promises'}</span>
+        </div>
       </div>
 
       {/* Left: Smart Bilingual Reminder Studio */}
       <div className="col-7 card">
         <div className="card-header">
-          <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <MessageSquare size={18} color="var(--primary)" />
+          <h3 className="card-title">
+            <MessageSquare size={18} style={{ color: 'var(--primary)' }} />
             {lang === 'ta' ? 'ஸ்மார்ட் நினைவூட்டல் உருவாக்கி' : 'Smart Bilingual Reminder Studio'}
           </h3>
           {breakdown && (
             <span className="badge badge-upcoming tabular">
-              Due: {formatINR(breakdown.totalDue)} (P: {formatINR(breakdown.principalDue)} + I: {formatINR(breakdown.interestDue)})
+              {lang === 'ta' ? 'நிலுவை' : 'Due'}: {formatINR(breakdown.totalDue)} (P: {formatINR(breakdown.principalDue)} + I: {formatINR(breakdown.interestDue)})
             </span>
           )}
         </div>
@@ -156,7 +164,7 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
         <form onSubmit={handleLogCommunication}>
           <div className="grid-12" style={{ gap: 12 }}>
             <div className="col-6 form-group">
-              <label className="form-label">Select Loan / Borrower</label>
+              <label className="form-label">{lang === 'ta' ? 'கடன் / வாடிக்கையாளர் தேர்வு' : 'Select Loan / Borrower'}</label>
               <select
                 className="select"
                 value={selectedLoanId}
@@ -171,17 +179,17 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
             </div>
 
             <div className="col-3 form-group">
-              <label className="form-label">Message Tone</label>
+              <label className="form-label">{lang === 'ta' ? 'செய்தி தொனி' : 'Message Tone'}</label>
               <select className="select" value={tone} onChange={(e) => setTone(e.target.value)}>
-                <option value="polite">Polite Reminder</option>
-                <option value="firm">Firm Overdue</option>
-                <option value="final">Final Notice</option>
-                <option value="receipt">Payment Thanks</option>
+                <option value="polite">{lang === 'ta' ? 'மரியாதை நினைவூட்டல்' : 'Polite Reminder'}</option>
+                <option value="firm">{lang === 'ta' ? 'உறுதியான நிலுவை' : 'Firm Overdue'}</option>
+                <option value="final">{lang === 'ta' ? 'இறுதி அறிவிப்பு' : 'Final Notice'}</option>
+                <option value="receipt">{lang === 'ta' ? 'வசூல் நன்றி' : 'Payment Thanks'}</option>
               </select>
             </div>
 
             <div className="col-3 form-group">
-              <label className="form-label">Language</label>
+              <label className="form-label">{lang === 'ta' ? 'மொழி' : 'Language'}</label>
               <select className="select" value={msgLang} onChange={(e) => setMsgLang(e.target.value)}>
                 <option value="bilingual">Bilingual (EN + தமிழ்)</option>
                 <option value="ta">Tamil Only (தமிழ்)</option>
@@ -190,7 +198,7 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
             </div>
 
             <div className="col-12 form-group">
-              <label className="form-label">Generated Message (Editable before sending)</label>
+              <label className="form-label">{lang === 'ta' ? 'உருவாக்கப்பட்ட செய்தி (அனுப்பும் முன் திருத்தலாம்)' : 'Generated Message (Editable before sending)'}</label>
               <textarea
                 className="textarea tamil-text"
                 rows={4}
@@ -200,40 +208,40 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
             </div>
 
             <div className="col-4 form-group">
-              <label className="form-label">Channel</label>
+              <label className="form-label">{lang === 'ta' ? 'தடம்' : 'Channel'}</label>
               <select className="select" value={channel} onChange={(e) => setChannel(e.target.value)}>
                 <option value="WhatsApp">WhatsApp</option>
-                <option value="Phone Call">Phone Call</option>
+                <option value="Phone Call">{lang === 'ta' ? 'தொலைபேசி அழைப்பு' : 'Phone Call'}</option>
                 <option value="SMS">SMS</option>
-                <option value="In-Person">In-Person Visit</option>
+                <option value="In-Person">{lang === 'ta' ? 'நேரடி சந்திப்பு' : 'In-Person Visit'}</option>
               </select>
             </div>
 
             <div className="col-8 form-group">
-              <label className="form-label">Communication Outcome</label>
+              <label className="form-label">{lang === 'ta' ? 'தொடர்பு விளைவு' : 'Communication Outcome'}</label>
               <select className="select" value={outcome} onChange={(e) => setOutcome(e.target.value)}>
-                <option value="Sent">Sent Reminder</option>
-                <option value="Promise to Pay">Promise to Pay (Schedule Follow-up)</option>
-                <option value="Requested Extension">Requested Extension</option>
-                <option value="No Answer">No Answer / Switched Off</option>
-                <option value="Paid">Confirmed Paid</option>
+                <option value="Sent">{lang === 'ta' ? 'நினைவூட்டல் அனுப்பப்பட்டது' : 'Sent Reminder'}</option>
+                <option value="Promise to Pay">{lang === 'ta' ? 'பணம் செலுத்த வாக்குறுதி' : 'Promise to Pay (Schedule Follow-up)'}</option>
+                <option value="Requested Extension">{lang === 'ta' ? 'நீட்டிப்பு கோரியது' : 'Requested Extension'}</option>
+                <option value="No Answer">{lang === 'ta' ? 'பதில் இல்லை' : 'No Answer / Switched Off'}</option>
+                <option value="Paid">{lang === 'ta' ? 'செலுத்தியதாக உறுதி' : 'Confirmed Paid'}</option>
               </select>
             </div>
 
             {outcome === 'Promise to Pay' && (
               <>
                 <div className="col-6 form-group">
-                  <label className="form-label">Promised Amount (₹)</label>
+                  <label className="form-label">{lang === 'ta' ? 'வாக்களித்த தொகை (₹)' : 'Promised Amount (₹)'}</label>
                   <input
                     type="number"
-                    className="input"
+                    className="input tabular"
                     value={promisedAmount}
                     onChange={(e) => setPromisedAmount(e.target.value)}
                     required
                   />
                 </div>
                 <div className="col-6 form-group">
-                  <label className="form-label">Promised Date</label>
+                  <label className="form-label">{lang === 'ta' ? 'வாக்களித்த தேதி' : 'Promised Date'}</label>
                   <input
                     type="date"
                     className="input"
@@ -246,24 +254,24 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
             )}
           </div>
 
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+          <div className="row row-gap-3 row-wrap" style={{ marginTop: 8 }}>
             <a
               href={waUrl || '#'}
               target="_blank"
               rel="noreferrer"
-              className="btn btn-success"
+              className="btn btn-secondary"
               style={{ textDecoration: 'none' }}
             >
               <ExternalLink size={16} />
-              Send via WhatsApp
+              {lang === 'ta' ? 'WhatsApp மூலம் அனுப்பு' : 'Send via WhatsApp'}
             </a>
             <button type="button" className="btn btn-secondary" onClick={handleCopy}>
-              {copied ? <Check size={16} color="var(--success)" /> : <Copy size={16} />}
-              {copied ? 'Copied!' : 'Copy Text'}
+              {copied ? <Check size={16} style={{ color: 'var(--success)' }} /> : <Copy size={16} />}
+              {copied ? (lang === 'ta' ? 'நகலெடுக்கப்பட்டது!' : 'Copied!') : (lang === 'ta' ? 'உரை நகலெடு' : 'Copy Text')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>
               <Send size={16} />
-              {saving ? 'Logging...' : 'Log Communication'}
+              {saving ? (lang === 'ta' ? 'பதிவு செய்யப்படுகிறது...' : 'Logging...') : (lang === 'ta' ? 'தொடர்பு பதிவு' : 'Log Communication')}
             </button>
           </div>
         </form>
@@ -272,90 +280,86 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
       {/* Right: Promise-to-Pay Tracker */}
       <div className="col-5 card">
         <div className="card-header">
-          <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <CalendarClock size={18} color="var(--warning)" />
-            Promise-to-Pay Tracker
+          <h3 className="card-title">
+            <CalendarClock size={18} style={{ color: 'var(--warning)' }} />
+            {lang === 'ta' ? 'வாக்குறுதி கண்காணிப்பு' : 'Promise-to-Pay Tracker'}
           </h3>
-          <span className="badge badge-pending">{promises.filter((p) => p.status === 'pending').length} Pending</span>
+          <span className="badge badge-pending">{pendingCount} {lang === 'ta' ? 'நிலுவை' : 'Pending'}</span>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 420, overflowY: 'auto' }}>
+        <div className="stack stack-gap-3" style={{ maxHeight: 440, overflowY: 'auto' }}>
+          {promises.length === 0 && (
+            <EmptyState icon={Inbox} title={lang === 'ta' ? 'வாக்குறுதிகள் இல்லை' : 'No promise-to-pay commitments recorded'} />
+          )}
           {promises.map((p) => (
-            <div
-              key={p.id}
-              style={{
-                padding: 12,
-                borderRadius: 'var(--radius)',
-                border: '1px solid var(--border)',
-                background: p.status === 'pending' ? 'var(--warning-tint)' : 'var(--surface-subtle)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div key={p.id} className={`list-item ${p.status === 'pending' ? 'warning' : ''}`}>
+              <div className="row row-between">
                 <strong className="tamil-text">{lang === 'ta' && p.customer_tamil_name ? p.customer_tamil_name : p.customer_name}</strong>
                 <span className={`badge badge-${p.status}`}>{t.status[p.status] || p.status}</span>
               </div>
-              <div className="tabular" style={{ fontSize: 13, fontWeight: 600, marginTop: 4 }}>
-                {p.loan_number} • {formatINR(p.promised_amount)} • Due {String(p.promised_date).slice(0, 10)}
+              <div className="tabular text-sm font-semibold" style={{ marginTop: 4 }}>
+                {p.loan_number} • {formatINR(p.promised_amount)} • {lang === 'ta' ? 'தேதி' : 'Due'} {String(p.promised_date).slice(0, 10)}
               </div>
-              {p.notes && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{p.notes}</div>}
+              {p.notes && <div className="muted text-sm" style={{ marginTop: 4 }}>{p.notes}</div>}
               {p.status === 'pending' && (
-                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                  <button
-                    className="btn btn-sm btn-secondary"
-                    onClick={() => updatePromiseStatus(p.id, 'fulfilled')}
-                  >
-                    <CheckCircle2 size={14} color="var(--success)" /> Mark Fulfilled
+                <div className="row row-gap-2" style={{ marginTop: 10 }}>
+                  <button className="btn btn-sm btn-secondary" onClick={() => updatePromiseStatus(p.id, 'fulfilled')}>
+                    <CheckCircle2 size={14} style={{ color: 'var(--success)' }} /> {lang === 'ta' ? 'நிறைவேற்றப்பட்டது' : 'Mark Fulfilled'}
                   </button>
-                  <button
-                    className="btn btn-sm btn-secondary"
-                    onClick={() => updatePromiseStatus(p.id, 'broken')}
-                  >
-                    <XCircle size={14} color="var(--danger)" /> Broken
+                  <button className="btn btn-sm btn-secondary" onClick={() => updatePromiseStatus(p.id, 'broken')}>
+                    <XCircle size={14} style={{ color: 'var(--danger)' }} /> {lang === 'ta' ? 'மீறப்பட்டது' : 'Broken'}
                   </button>
                 </div>
               )}
             </div>
           ))}
-          {promises.length === 0 && <p className="muted">No promise-to-pay commitments recorded.</p>}
         </div>
       </div>
 
       {/* Bottom: Communication Timeline */}
-      <div className="col-12 card">
-        <div className="card-header">
-          <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <PhoneCall size={18} color="var(--primary)" />
-            Communication Audit Timeline
+      <div className="col-12 card card-flush">
+        <div className="card-header" style={{ margin: 0, padding: 'var(--space-5) var(--space-5) var(--space-3)' }}>
+          <h3 className="card-title">
+            <PhoneCall size={18} style={{ color: 'var(--primary)' }} />
+            {lang === 'ta' ? 'தொடர்பு தணிக்கை காலக்கெடு' : 'Communication Audit Timeline'}
           </h3>
+          <span className="pill-meta">{comms.length} {lang === 'ta' ? 'பதிவுகள்' : 'entries'}</span>
         </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Date</th>
-                <th>Borrower</th>
+                <th>{lang === 'ta' ? 'தேதி' : 'Date'}</th>
+                <th>{lang === 'ta' ? 'வாடிக்கையாளர்' : 'Borrower'}</th>
                 <th>Loan #</th>
-                <th>Channel</th>
-                <th>Outcome</th>
-                <th>Message / Call Notes</th>
-                <th>Staff</th>
+                <th>{lang === 'ta' ? 'தடம்' : 'Channel'}</th>
+                <th>{lang === 'ta' ? 'விளைவு' : 'Outcome'}</th>
+                <th>{lang === 'ta' ? 'செய்தி / அழைப்பு குறிப்புகள்' : 'Message / Call Notes'}</th>
+                <th>{lang === 'ta' ? 'ஊழியர்' : 'Staff'}</th>
               </tr>
             </thead>
             <tbody>
               {comms.map((cm) => (
                 <tr key={cm.id}>
-                  <td className="tabular" style={{ whiteSpace: 'nowrap' }}>{String(cm.created_at).slice(0, 10)}</td>
+                  <td className="tabular nowrap">{String(cm.created_at).slice(0, 10)}</td>
                   <td>
-                    <div style={{ fontWeight: 600 }}>{cm.customer_name}</div>
-                    {cm.customer_tamil_name && <div className="muted tamil-text" style={{ fontSize: 12 }}>{cm.customer_tamil_name}</div>}
+                    <div className="cell-strong">{cm.customer_name}</div>
+                    {cm.customer_tamil_name && <div className="cell-sub tamil-text">{cm.customer_tamil_name}</div>}
                   </td>
-                  <td>{cm.loan_number || '—'}</td>
+                  <td className="font-medium">{cm.loan_number || '—'}</td>
                   <td><span className="badge badge-upcoming">{cm.channel}</span></td>
                   <td><span className="badge badge-partially_paid">{cm.outcome}</span></td>
                   <td className="tamil-text" style={{ maxWidth: 420 }}>{cm.message_text}</td>
                   <td className="muted">{cm.staff_name}</td>
                 </tr>
               ))}
+              {comms.length === 0 && (
+                <tr>
+                  <td colSpan={7}>
+                    <EmptyState icon={Inbox} title={lang === 'ta' ? 'தொடர்புகள் இல்லை' : 'No communications logged'} />
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
