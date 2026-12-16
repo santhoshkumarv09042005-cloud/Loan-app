@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X } from 'lucide-react';
+import { X, FileSpreadsheet } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR } from '../i18n/translations';
 
-export default function CreateLoanModal({ onClose, onCreated }) {
+export default function CreateLoanModal({ onClose, onCreated, lang = 'en' }) {
   const [customers, setCustomers] = useState([]);
   const [customerId, setCustomerId] = useState('');
   const [loanType, setLoanType] = useState('Business Working Capital');
@@ -69,9 +69,14 @@ export default function CreateLoanModal({ onClose, onCreated }) {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>Create New Loan</h2>
-          <button className="btn btn-secondary btn-sm" onClick={onClose}><X size={16} /></button>
+        <div className="modal-header">
+          <div>
+            <h2 className="modal-title">
+              <FileSpreadsheet size={20} style={{ color: 'var(--primary)', verticalAlign: '-4px', marginRight: 6 }} />
+              {lang === 'ta' ? 'புதிய கடன் உருவாக்கு' : 'Create New Loan'}
+            </h2>
+          </div>
+          <button className="btn btn-secondary btn-sm btn-icon" onClick={onClose}><X size={16} /></button>
         </div>
 
         <form onSubmit={handleSubmit}>
@@ -130,15 +135,15 @@ export default function CreateLoanModal({ onClose, onCreated }) {
           </div>
 
           {preview && (
-            <div style={{ padding: 14, borderRadius: 'var(--radius)', background: 'var(--primary-tint)', marginBottom: 16 }}>
+            <div className="callout" style={{ marginBottom: 16 }}>
               <div className="split-row">
                 <div className="split-item">
                   <span className="split-label">Calculated EMI</span>
-                  <span className="split-value tabular" style={{ color: 'var(--primary)' }}>{formatINR(preview.emi_amount)} / mo</span>
+                  <span className="split-value tabular text-primary-accent text-lg">{formatINR(preview.emi_amount)}/mo</span>
                 </div>
                 <div className="split-item">
                   <span className="split-label">Total Interest</span>
-                  <span className="split-value tabular" style={{ color: 'var(--warning)' }}>{formatINR(preview.total_interest)}</span>
+                  <span className="split-value tabular text-warning">{formatINR(preview.total_interest)}</span>
                 </div>
                 <div className="split-item">
                   <span className="split-label">Total Payable</span>
@@ -148,7 +153,7 @@ export default function CreateLoanModal({ onClose, onCreated }) {
             </div>
           )}
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+          <div className="modal-footer">
             <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>
               {submitting ? 'Creating Loan...' : 'Disburse & Generate Schedule'}

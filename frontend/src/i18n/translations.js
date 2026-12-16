@@ -9,6 +9,13 @@ export const translations = {
       communications: 'Comm Hub',
       calculator: 'EMI Calculator',
       reports: 'Reports',
+      branches: 'Branches & Teams',
+      audit: 'Audit Logs',
+      settings: 'Workspace Settings',
+    },
+    accessDenied: {
+      title: 'Access Denied',
+      description: 'You do not have permission to view this module, or it is disabled for your organization.',
     },
     actions: {
       createLoan: 'Create New Loan',
@@ -49,6 +56,13 @@ export const translations = {
       communications: 'தொடர்பு மையம்',
       calculator: 'EMI கணிப்பான்',
       reports: 'அறிக்கைகள்',
+      branches: 'கிளைகள் & குழுக்கள்',
+      audit: 'தணிக்கை பதிவுகள்',
+      settings: 'பணியிட அமைப்புகள்',
+    },
+    accessDenied: {
+      title: 'அணுகல் மறுக்கப்பட்டது',
+      description: 'இந்த பகுதியை பார்க்க உங்களுக்கு அனுமதி இல்லை அல்லது உங்கள் நிறுவனத்தில் இது முடக்கப்பட்டுள்ளது.',
     },
     actions: {
       createLoan: 'புதிய கடன் உருவாக்கு',
@@ -84,4 +98,17 @@ export const translations = {
 export function formatINR(amount) {
   const num = Number(amount || 0);
   return '₹' + num.toLocaleString('en-IN', { maximumFractionDigits: 0 });
+}
+
+export function formatINRParts(amount) {
+  const num = Number(amount || 0);
+  const formatted = num.toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const [whole, decimals] = formatted.split('.');
+  return {
+    whole: `₹${whole}`,
+    decimals: `.${decimals}`,
+  };
 }

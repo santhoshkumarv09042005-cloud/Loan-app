@@ -28,13 +28,26 @@ export async function apiFetch(path, options = {}) {
 
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('text/csv')) {
-    if (!res.ok) throw new Error('Failed to export CSV');
+    if (!res.ok) {
+      const err = new Error('Failed to export CSV');
+      err.status = res.status;
+      throw err;
+    }
     return res.text();
   }
 
-  const data = await res.json();
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
+
   if (!res.ok) {
-    throw new Error(data.error || 'Request failed');
+    const err = new Error(data.error || 'Request failed');
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }

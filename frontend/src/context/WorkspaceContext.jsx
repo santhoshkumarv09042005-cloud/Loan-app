@@ -1,0 +1,137 @@
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { ShieldAlert } from 'lucide-react';
+import { apiFetch, getToken, setToken } from '../api/client';
+import { translations } from '../i18n/translations';
+
+const WorkspaceContext = createContext(null);
+
+export function WorkspaceProvider({ children }) {
+  const [workspace, setWorkspace] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [forbidden, setForbidden] = useState(false);
+
+  const refreshWorkspace = useCallback(async () => {
+    const token = getToken();
+    if (!token) {
+      setWorkspace(null);
+      setError(null);
+      setForbidden(false);
+      setLoading(false);
+      return null;
+    }
+
+    setLoading(true);
+    setError(null);
+    setForbidden(false);
+    try {
+      const data = await apiFetch('/me/workspace');
+      setWorkspace(data);
+      return data;
+    } catch (err) {
+      if (err.status === 401) {
+        setToken(null);
+        setWorkspace(null);
+      } else if (err.status === 403) {
+        setForbidden(true);
+        setError(err.message || 'Access denied');
+      } else {
+        setError(err.message || 'Failed to load workspace');
+      }
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshWorkspace();
+  }, [refreshWorkspace]);
+
+  const clearWorkspace = useCallback(() => {
+    setToken(null);
+    setWorkspace(null);
+    setError(null);
+    setForbidden(false);
+    setLoading(false);
+  }, []);
+
+  const permissionSet = useMemo(
+    () => new Set(workspace?.permissions || []),
+    [workspace?.permissions]
+  );
+
+  const enabledModulesSet = useMemo(
+    () => new Set(workspace?.organization?.enabled_modules || []),
+    [workspace?.organization?.enabled_modules]
+  );
+
+  const can = useCallback(
+    (module, action) => {
+      if (!workspace) return false;
+      return permissionSet.has(`${module}:${action}`);
+    },
+    [workspace, permissionSet]
+  );
+
+  const isModuleEnabled = useCallback(
+    (module) => {
+      if (!workspace) return false;
+      return enabledModulesSet.has(module);
+    },
+    [workspace, enabledModulesSet]
+  );
+
+  const value = useMemo(
+    () => ({
+      workspace,
+      user: workspace?.user || null,
+      organization: workspace?.organization || null,
+      operatingMode: workspace?.organization?.operating_mode || 'small',
+      enabledModules: workspace?.organization?.enabled_modules || [],
+      permissions: workspace?.permissions || [],
+      recordScope: workspace?.record_scope || 'own',
+      approvalLimit: workspace?.approval_limit ?? 0,
+      navigation: workspace?.navigation || [],
+      loading,
+      error,
+      forbidden,
+      can,
+      isModuleEnabled,
+      refreshWorkspace,
+      clearWorkspace,
+    }),
+    [workspace, loading, error, forbidden, can, isModuleEnabled, refreshWorkspace, clearWorkspace]
+  );
+
+  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+}
+
+export function useWorkspace() {
+  const ctx = useContext(WorkspaceContext);
+  if (!ctx) {
+    throw new Error('useWorkspace must be used within a WorkspaceProvider');
+  }
+  return ctx;
+}
+
+export function RequirePermission({ module, action, checkModule = true, lang = 'en', fallback = null, children }) {
+  const { can, isModuleEnabled, loading } = useWorkspace();
+  if (loading) return null;
+
+  const allowed = can(module, action) && (!checkModule || isModuleEnabled(module));
+  if (allowed) return children;
+
+  if (fallback) return fallback;
+
+  const t = translations[lang] || translations.en;
+  return (
+    <div className="card" style={{ padding: 32, textAlign: 'center', maxWidth: 520, margin: '32px auto' }}>
+      <ShieldAlert size={36} style={{ color: '#dc2626', marginBottom: 12 }} />
+      <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>{t.accessDenied.title}</h2>
+      <p className="tamil-text" style={{ margin: 0, color: 'var(--text-muted)', fontSize: 14 }}>
+        {t.accessDenied.description}
+      </p>
+    </div>
+  );
+}

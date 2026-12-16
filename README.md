@@ -27,10 +27,13 @@ DB_MODE=postgres
 ```
 *(Leave `DB_MODE=auto` to run immediately using the embedded PostgreSQL engine if local Postgres is not installed yet.)*
 
-### 2. Start Backend (`http://localhost:5000`)
+### 2. Run Migrations, Seed Demo Roles & Start Backend (`http://localhost:5000`)
 ```bash
 cd backend
 npm install
+npm run db:migrate
+npm run db:seed
+npm test
 npm start
 ```
 
@@ -41,6 +44,7 @@ npm install
 npm run dev
 ```
 
-### Demo Credentials
-- **Email:** `admin@financepro.in`
-- **Password:** `Finance@123`
+### Demo Credentials & Documentation
+- **Default Portfolio Login:** `admin@financepro.in` / `Finance@123`
+- **Multi-Role Demo Accounts (Kaveri Finance & Vaigai Microfinance):** See [DEMO_CREDENTIALS.md](file:///home/spix/FinancePro/DEMO_CREDENTIALS.md)
+- **Product Requirements & Progress Handoff:** See [PRODUCT_REQUIREMENTS.md](file:///home/spix/FinancePro/PRODUCT_REQUIREMENTS.md) and [PROGRESS.md](file:///home/spix/FinancePro/PROGRESS.md)
