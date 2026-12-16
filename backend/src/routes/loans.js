@@ -1,11 +1,13 @@
 import express from 'express';
 import { query } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
 import { calculateLoanSchedule } from '../utils/loanMath.js';
+import { writeAuditLog } from '../utils/audit.js';
 
 const router = express.Router();
 
-router.post('/preview', authenticateToken, (req, res) => {
+router.post('/preview', authenticateToken, requirePermission('loans', 'view'), (req, res) => {
   try {
     const {
       principal_amount,
@@ -34,11 +36,20 @@ router.post('/preview', authenticateToken, (req, res) => {
   }
 });
 
-router.get('/', authenticateToken, async (req, res) => {
+router.get('/', authenticateToken, requirePermission('loans', 'view'), async (req, res) => {
   try {
     const { status, search } = req.query;
-    const conditions = [];
-    const params = [];
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 1,
+    });
+
+    const conditions = [scope.clause];
+    const params = [...scope.params];
 
     if (status && status !== 'all') {
       params.push(status);
@@ -51,7 +62,6 @@ router.get('/', authenticateToken, async (req, res) => {
       );
     }
 
-    const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     const { rows } = await query(
       `SELECT l.*,
               c.full_name AS customer_name,
@@ -62,8 +72,8 @@ router.get('/', authenticateToken, async (req, res) => {
               (l.total_interest - l.interest_paid) AS interest_outstanding,
               ((l.principal_amount - l.principal_paid) + (l.total_interest - l.interest_paid)) AS total_outstanding
        FROM loans l
-       JOIN customers c ON c.id = l.customer_id
-       ${where}
+       JOIN customers c ON c.id = l.customer_id AND c.organization_id = l.organization_id
+       WHERE ${conditions.join(' AND ')}
        ORDER BY l.id DESC`,
       params
     );
@@ -73,9 +83,18 @@ router.get('/', authenticateToken, async (req, res) => {
   }
 });
 
-router.get('/:id', authenticateToken, async (req, res) => {
+router.get('/:id', authenticateToken, requirePermission('loans', 'view'), async (req, res) => {
   try {
     const { id } = req.params;
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+
     const loanRes = await query(
       `SELECT l.*,
               c.full_name AS customer_name,
@@ -88,23 +107,24 @@ router.get('/:id', authenticateToken, async (req, res) => {
               (l.total_interest - l.interest_paid) AS interest_outstanding,
               ((l.principal_amount - l.principal_paid) + (l.total_interest - l.interest_paid)) AS total_outstanding
        FROM loans l
-       JOIN customers c ON c.id = l.customer_id
-       WHERE l.id = $1`,
-      [id]
+       JOIN customers c ON c.id = l.customer_id AND c.organization_id = l.organization_id
+       WHERE l.id = $1 AND ${scope.clause}`,
+      [id, ...scope.params]
     );
     if (!loanRes.rows[0]) return res.status(404).json({ error: 'Loan not found' });
 
+    const orgId = req.auth.organizationId;
     const scheduleRes = await query(
-      'SELECT * FROM repayment_schedule WHERE loan_id = $1 ORDER BY installment_no ASC',
-      [id]
+      'SELECT * FROM repayment_schedule WHERE loan_id = $1 AND organization_id = $2 ORDER BY installment_no ASC',
+      [id, orgId]
     );
     const paymentsRes = await query(
-      'SELECT * FROM payments WHERE loan_id = $1 ORDER BY payment_date DESC, id DESC',
-      [id]
+      'SELECT * FROM payments WHERE loan_id = $1 AND organization_id = $2 ORDER BY payment_date DESC, id DESC',
+      [id, orgId]
     );
     const commsRes = await query(
-      'SELECT * FROM communications WHERE loan_id = $1 ORDER BY created_at DESC',
-      [id]
+      'SELECT * FROM communications WHERE loan_id = $1 AND organization_id = $2 ORDER BY created_at DESC',
+      [id, orgId]
     );
 
     res.json({
@@ -118,7 +138,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
   }
 });
 
-router.post('/', authenticateToken, async (req, res) => {
+router.post('/', authenticateToken, requirePermission('loans', 'create'), async (req, res) => {
   try {
     const {
       customer_id,
@@ -136,6 +156,23 @@ router.post('/', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Customer, principal amount, and tenure are required' });
     }
 
+    // Verify customer belongs to authenticated user's organization and scope
+    const custScope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'c',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const custCheck = await query(
+      `SELECT id, branch_id FROM customers c WHERE c.id = $1 AND ${custScope.clause}`,
+      [customer_id, ...custScope.params]
+    );
+    if (!custCheck.rows[0]) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+
     const disbDate = disbursement_date || new Date().toISOString().slice(0, 10);
     const calc = calculateLoanSchedule({
       principal: principal_amount,
@@ -148,13 +185,17 @@ router.post('/', authenticateToken, async (req, res) => {
 
     const loanNumber = 'LN-2026-' + Math.floor(100 + Math.random() * 899);
     const firstDueDate = calc.schedule[0]?.due_date || disbDate;
+    const branchId = custCheck.rows[0].branch_id || req.auth.branchId;
 
     const loanRes = await query(
       `INSERT INTO loans
-       (loan_number, customer_id, loan_type, principal_amount, interest_rate, rate_period, interest_type, tenure_months, emi_amount, total_interest, disbursement_date, next_due_date, status, collateral_note, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14)
+       (organization_id, branch_id, assigned_to, loan_number, customer_id, loan_type, principal_amount, interest_rate, rate_period, interest_type, tenure_months, emi_amount, total_interest, disbursement_date, next_due_date, status, collateral_note, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,$17)
        RETURNING *`,
       [
+        req.auth.organizationId,
+        branchId,
+        req.auth.userId,
         loanNumber,
         customer_id,
         loan_type,
@@ -168,7 +209,7 @@ router.post('/', authenticateToken, async (req, res) => {
         disbDate,
         firstDueDate,
         collateral_note,
-        req.user.id,
+        req.auth.userId,
       ]
     );
 
@@ -177,11 +218,21 @@ router.post('/', authenticateToken, async (req, res) => {
     for (const row of calc.schedule) {
       await query(
         `INSERT INTO repayment_schedule
-         (loan_id, installment_no, due_date, principal_due, interest_due, total_due, status)
-         VALUES ($1,$2,$3,$4,$5,$6,'upcoming')`,
-        [loan.id, row.installment_no, row.due_date, row.principal_due, row.interest_due, row.total_due]
+         (organization_id, loan_id, installment_no, due_date, principal_due, interest_due, total_due, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'upcoming')`,
+        [req.auth.organizationId, loan.id, row.installment_no, row.due_date, row.principal_due, row.interest_due, row.total_due]
       );
     }
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'loan.created',
+      resourceType: 'loan',
+      resourceId: loan.id,
+      afterState: loan,
+      req,
+    });
 
     res.status(201).json({ loan, schedule: calc.schedule });
   } catch (err) {

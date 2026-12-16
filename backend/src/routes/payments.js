@@ -1,26 +1,39 @@
 import express from 'express';
 import { query } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
 import { generateBilingualReminder } from '../utils/loanMath.js';
+import { writeAuditLog } from '../utils/audit.js';
 
 const router = express.Router();
 
-router.get('/', authenticateToken, async (req, res) => {
+router.get('/', authenticateToken, requirePermission('payments', 'view'), async (req, res) => {
   try {
-    const { rows } = await query(`
-      SELECT p.*, l.loan_number, c.full_name AS customer_name, c.tamil_name AS customer_tamil_name, c.phone
-      FROM payments p
-      JOIN loans l ON l.id = p.loan_id
-      JOIN customers c ON c.id = p.customer_id
-      ORDER BY p.payment_date DESC, p.id DESC
-    `);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 1,
+    });
+
+    const { rows } = await query(
+      `SELECT p.*, l.loan_number, c.full_name AS customer_name, c.tamil_name AS customer_tamil_name, c.phone
+       FROM payments p
+       JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
+       JOIN customers c ON c.id = p.customer_id AND c.organization_id = p.organization_id
+       WHERE ${scope.clause}
+       ORDER BY p.payment_date DESC, p.id DESC`,
+      scope.params
+    );
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-router.post('/', authenticateToken, async (req, res) => {
+router.post('/', authenticateToken, requirePermission('payments', 'create'), async (req, res) => {
   try {
     const {
       loan_id,
@@ -36,11 +49,21 @@ router.post('/', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Valid loan_id and positive amount are required' });
     }
 
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+
     const loanRes = await query(
       `SELECT l.*, c.full_name, c.tamil_name, c.phone
-       FROM loans l JOIN customers c ON c.id = l.customer_id
-       WHERE l.id = $1`,
-      [loan_id]
+       FROM loans l
+       JOIN customers c ON c.id = l.customer_id AND c.organization_id = l.organization_id
+       WHERE l.id = $1 AND ${scope.clause}`,
+      [loan_id, ...scope.params]
     );
     const loan = loanRes.rows[0];
     if (!loan) return res.status(404).json({ error: 'Loan not found' });
@@ -50,9 +73,9 @@ router.post('/', authenticateToken, async (req, res) => {
     // Allocate payment across unpaid schedule rows (interest first, then principal)
     const schedRes = await query(
       `SELECT * FROM repayment_schedule
-       WHERE loan_id = $1 AND status != 'paid'
+       WHERE loan_id = $1 AND organization_id = $2 AND status != 'paid'
        ORDER BY installment_no ASC`,
-      [loan_id]
+      [loan_id, req.auth.organizationId]
     );
 
     let remaining = payAmount;
@@ -82,18 +105,18 @@ router.post('/', authenticateToken, async (req, res) => {
       await query(
         `UPDATE repayment_schedule
          SET interest_paid = $1, principal_paid = $2, status = $3, paid_date = $4
-         WHERE id = $5`,
+         WHERE id = $5 AND organization_id = $6`,
         [
           newIPaid,
           newPPaid,
           isFullyPaid ? 'paid' : 'partially_paid',
           isFullyPaid ? payDate : inst.paid_date,
           inst.id,
+          req.auth.organizationId,
         ]
       );
     }
 
-    // If borrower overpaid beyond schedule, apply remainder to principal
     if (remaining > 0.01) {
       totalPrincipalComponent = +(totalPrincipalComponent + remaining).toFixed(2);
     }
@@ -101,10 +124,12 @@ router.post('/', authenticateToken, async (req, res) => {
     const receiptNumber = 'RCPT-' + Math.floor(1000 + Math.random() * 8999);
     const paymentRes = await query(
       `INSERT INTO payments
-       (receipt_number, loan_id, customer_id, amount, principal_component, interest_component, payment_mode, reference_no, payment_date, notes, recorded_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       (organization_id, branch_id, receipt_number, loan_id, customer_id, amount, principal_component, interest_component, payment_mode, reference_no, payment_date, notes, recorded_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
        RETURNING *`,
       [
+        req.auth.organizationId,
+        loan.branch_id || req.auth.branchId,
         receiptNumber,
         loan.id,
         loan.customer_id,
@@ -115,11 +140,10 @@ router.post('/', authenticateToken, async (req, res) => {
         reference_no,
         payDate,
         notes,
-        req.user.id,
+        req.auth.userId,
       ]
     );
 
-    // Update loan totals & status
     const newPrincipalPaid = Math.min(
       Number(loan.principal_amount),
       +(Number(loan.principal_paid) + totalPrincipalComponent).toFixed(2)
@@ -131,9 +155,9 @@ router.post('/', authenticateToken, async (req, res) => {
 
     const nextDueRes = await query(
       `SELECT due_date, status FROM repayment_schedule
-       WHERE loan_id = $1 AND status != 'paid'
+       WHERE loan_id = $1 AND organization_id = $2 AND status != 'paid'
        ORDER BY installment_no ASC`,
-      [loan.id]
+      [loan.id, req.auth.organizationId]
     );
 
     let newStatus = 'active';
@@ -149,15 +173,25 @@ router.post('/', authenticateToken, async (req, res) => {
     await query(
       `UPDATE loans
        SET principal_paid = $1, interest_paid = $2, next_due_date = $3, status = $4
-       WHERE id = $5`,
-      [newPrincipalPaid, newInterestPaid, nextDueDate, newStatus, loan.id]
+       WHERE id = $5 AND organization_id = $6`,
+      [newPrincipalPaid, newInterestPaid, nextDueDate, newStatus, loan.id, req.auth.organizationId]
     );
 
-    // Fulfill pending promises if any
     await query(
-      `UPDATE promise_to_pay SET status = 'fulfilled' WHERE loan_id = $1 AND status = 'pending'`,
-      [loan.id]
+      `UPDATE promise_to_pay SET status = 'fulfilled'
+       WHERE loan_id = $1 AND organization_id = $2 AND status = 'pending'`,
+      [loan.id, req.auth.organizationId]
     );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'payment.recorded',
+      resourceType: 'payment',
+      resourceId: paymentRes.rows[0].id,
+      afterState: paymentRes.rows[0],
+      req,
+    });
 
     const bilingualReceiptText = generateBilingualReminder({
       customerName: loan.full_name,
