@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
+import { runMigrations } from './migrate.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,13 +52,38 @@ export async function initDatabase() {
       const { newDb } = await import('pg-mem');
       const mem = newDb({ autoCreateForeignKeyIndices: true });
       const pgAdapter = mem.adapters.createPg();
-      activePool = new pgAdapter.Pool();
+      const rawPool = new pgAdapter.Pool();
+
+      // Enforce append-only immutability on audit_logs in pg-mem (mirrors PostgreSQL triggers)
+      const guardAuditMutation = (sqlText) => {
+        if (typeof sqlText === 'string' && /^\s*(UPDATE|DELETE)\b[\s\S]*\baudit_logs\b/i.test(sqlText)) {
+          throw new Error('audit_logs is append-only: UPDATE and DELETE operations are forbidden');
+        }
+      };
+      const origPoolQuery = rawPool.query.bind(rawPool);
+      rawPool.query = async (text, params) => {
+        guardAuditMutation(typeof text === 'string' ? text : text?.text);
+        return origPoolQuery(text, params);
+      };
+      const origConnect = rawPool.connect.bind(rawPool);
+      rawPool.connect = async () => {
+        const client = await origConnect();
+        const origClientQuery = client.query.bind(client);
+        client.query = async (text, params) => {
+          guardAuditMutation(typeof text === 'string' ? text : text?.text);
+          return origClientQuery(text, params);
+        };
+        return client;
+      };
+
+      activePool = rawPool;
       dbEngine = 'pg-mem (PostgreSQL-compatible in-memory)';
     }
 
-    // Run schema
+    // Run base schema then Phase 1+ migrations
     const schemaSql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf-8');
     await activePool.query(schemaSql);
+    await runMigrations(activePool, dbEngine === 'postgres' ? 'postgres' : 'memory');
 
     // Seed if users table is empty
     const { rows } = await activePool.query('SELECT COUNT(*)::int AS cnt FROM users');
@@ -81,14 +107,168 @@ export async function query(text, params = []) {
   return pool.query(text, params);
 }
 
+export async function getPool() {
+  return initDatabase();
+}
+
+export async function resetDatabaseForTests() {
+  activePool = null;
+  initPromise = null;
+  return initDatabase();
+}
+
+export async function seedOrganizationRoles(pool, organizationId) {
+  const roleDefs = [
+    {
+      name: 'Business Owner',
+      slug: 'business_owner',
+      record_scope: 'org',
+      approval_limit: 100000000,
+      is_system: true,
+      perms: '*',
+    },
+    {
+      name: 'Branch Manager',
+      slug: 'branch_manager',
+      record_scope: 'branch',
+      approval_limit: 500000,
+      is_system: true,
+      perms: [
+        ['dashboard', 'view'],
+        ['customers', 'view'],
+        ['customers', 'create'],
+        ['customers', 'edit'],
+        ['loans', 'view'],
+        ['loans', 'create'],
+        ['loans', 'approve'],
+        ['payments', 'view'],
+        ['payments', 'create'],
+        ['communications', 'view'],
+        ['communications', 'create'],
+        ['communications', 'edit'],
+        ['reports', 'view'],
+        ['reports', 'export'],
+        ['settings', 'view'],
+        ['audit', 'view'],
+      ],
+    },
+    {
+      name: 'Loan Officer',
+      slug: 'loan_officer',
+      record_scope: 'assigned',
+      approval_limit: 100000,
+      is_system: true,
+      perms: [
+        ['dashboard', 'view'],
+        ['customers', 'view'],
+        ['customers', 'create'],
+        ['customers', 'edit'],
+        ['loans', 'view'],
+        ['loans', 'create'],
+        ['payments', 'view'],
+        ['payments', 'create'],
+        ['communications', 'view'],
+        ['communications', 'create'],
+        ['communications', 'edit'],
+        ['reports', 'view'],
+        ['settings', 'view'],
+      ],
+    },
+    {
+      name: 'Collection Agent',
+      slug: 'collection_agent',
+      record_scope: 'own',
+      approval_limit: 0,
+      is_system: true,
+      perms: [
+        ['dashboard', 'view'],
+        ['customers', 'view'],
+        ['loans', 'view'],
+        ['payments', 'view'],
+        ['payments', 'create'],
+        ['communications', 'view'],
+        ['communications', 'create'],
+        ['communications', 'edit'],
+      ],
+    },
+    {
+      name: 'Auditor',
+      slug: 'auditor',
+      record_scope: 'org',
+      approval_limit: 0,
+      is_system: true,
+      perms: [
+        ['dashboard', 'view'],
+        ['customers', 'view'],
+        ['loans', 'view'],
+        ['payments', 'view'],
+        ['communications', 'view'],
+        ['reports', 'view'],
+        ['settings', 'view'],
+        ['audit', 'view'],
+      ],
+    },
+  ];
+
+  const { rows: allPerms } = await pool.query('SELECT id, module, action FROM permissions');
+  const permMap = new Map(allPerms.map((p) => [`${p.module}:${p.action}`, p.id]));
+  const createdRoles = {};
+
+  for (const r of roleDefs) {
+    const res = await pool.query(
+      `INSERT INTO roles (organization_id, name, slug, record_scope, approval_limit, is_system)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (organization_id, slug) DO UPDATE SET name = EXCLUDED.name
+       RETURNING *`,
+      [organizationId, r.name, r.slug, r.record_scope, r.approval_limit, r.is_system]
+    );
+    const role = res.rows[0];
+    createdRoles[r.slug] = role;
+
+    const targetPerms =
+      r.perms === '*' ? allPerms.map((p) => p.id) : r.perms.map(([m, a]) => permMap.get(`${m}:${a}`)).filter(Boolean);
+
+    for (const permId of targetPerms) {
+      await pool.query(
+        `INSERT INTO role_permissions (role_id, permission_id)
+         VALUES ($1, $2) ON CONFLICT (role_id, permission_id) DO NOTHING`,
+        [role.id, permId]
+      );
+    }
+  }
+
+  return createdRoles;
+}
+
 async function seedDatabase(pool) {
   console.log('[DB] Seeding FinancePro sample portfolio...');
   const passwordHash = await bcrypt.hash('Finance@123', 10);
 
+  const orgRes = await pool.query(
+    `SELECT id FROM organizations WHERE slug = 'financepro-demo' LIMIT 1`
+  );
+  const orgId = orgRes.rows[0].id;
+  const branchRes = await pool.query(
+    `SELECT id FROM branches WHERE organization_id = $1 AND code = 'CHN-01' LIMIT 1`,
+    [orgId]
+  );
+  const branchId = branchRes.rows[0].id;
+
+  const roles = await seedOrganizationRoles(pool, orgId);
+
+  const userRes = await pool.query(
+    `INSERT INTO users (organization_id, branch_id, name, email, password_hash, role, branch_name, preferred_lang)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING id`,
+    [orgId, branchId, 'Arjun Kumar', 'admin@financepro.in', passwordHash, 'business_owner', 'Chennai Main Branch', 'en']
+  );
+  const adminUserId = userRes.rows[0].id;
+
   await pool.query(
-    `INSERT INTO users (name, email, password_hash, role, branch_name, preferred_lang)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    ['Arjun Kumar', 'admin@financepro.in', passwordHash, 'admin', 'Chennai Main Branch', 'en']
+    `INSERT INTO user_roles (organization_id, user_id, role_id, branch_id)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (organization_id, user_id, role_id) DO NOTHING`,
+    [orgId, adminUserId, roles.business_owner.id, branchId]
   );
 
   const customersData = [
@@ -178,9 +358,9 @@ async function seedDatabase(pool) {
   for (const c of customersData) {
     const res = await pool.query(
       `INSERT INTO customers
-       (customer_code, full_name, tamil_name, phone, whatsapp_number, email, address, city, kyc_type, kyc_number, kyc_verified, preferred_language, trust_score, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-      c
+       (organization_id, branch_id, assigned_to, created_by, customer_code, full_name, tamil_name, phone, whatsapp_number, email, address, city, kyc_type, kyc_number, kyc_verified, preferred_language, trust_score, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
+      [orgId, branchId, adminUserId, adminUserId, ...c]
     );
     customerIds.push(res.rows[0].id);
   }
@@ -293,9 +473,12 @@ async function seedDatabase(pool) {
   for (const l of loansSeed) {
     const res = await pool.query(
       `INSERT INTO loans
-       (loan_number, customer_id, loan_type, principal_amount, interest_rate, rate_period, interest_type, tenure_months, emi_amount, total_interest, principal_paid, interest_paid, disbursement_date, next_due_date, status, collateral_note, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,1) RETURNING id`,
+       (organization_id, branch_id, assigned_to, loan_number, customer_id, loan_type, principal_amount, interest_rate, rate_period, interest_type, tenure_months, emi_amount, total_interest, principal_paid, interest_paid, disbursement_date, next_due_date, status, collateral_note, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,
       [
+        orgId,
+        branchId,
+        adminUserId,
         l.loan_number,
         l.customer_id,
         l.loan_type,
@@ -312,6 +495,7 @@ async function seedDatabase(pool) {
         l.next_due_date,
         l.status,
         l.collateral_note,
+        adminUserId,
       ]
     );
     const loanId = res.rows[0].id;
@@ -342,9 +526,10 @@ async function seedDatabase(pool) {
 
       await pool.query(
         `INSERT INTO repayment_schedule
-         (loan_id, installment_no, due_date, principal_due, interest_due, total_due, principal_paid, interest_paid, status, paid_date)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+         (organization_id, loan_id, installment_no, due_date, principal_due, interest_due, total_due, principal_paid, interest_paid, status, paid_date)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [
+          orgId,
           loanId,
           i,
           dueStr,
@@ -372,9 +557,9 @@ async function seedDatabase(pool) {
   for (const p of paymentsSeed) {
     await pool.query(
       `INSERT INTO payments
-       (receipt_number, loan_id, customer_id, amount, principal_component, interest_component, payment_mode, reference_no, payment_date, notes, recorded_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,1)`,
-      p
+       (organization_id, branch_id, receipt_number, loan_id, customer_id, amount, principal_component, interest_component, payment_mode, reference_no, payment_date, notes, recorded_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [orgId, branchId, ...p, adminUserId]
     );
   }
 
@@ -418,17 +603,17 @@ async function seedDatabase(pool) {
   for (const cm of commsSeed) {
     await pool.query(
       `INSERT INTO communications
-       (customer_id, loan_id, channel, direction, language, tone, message_text, outcome, staff_name)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      cm
+       (organization_id, created_by, customer_id, loan_id, channel, direction, language, tone, message_text, outcome, staff_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [orgId, adminUserId, ...cm]
     );
   }
 
   await pool.query(
-    `INSERT INTO promise_to_pay (customer_id, loan_id, promised_amount, promised_date, status, notes)
+    `INSERT INTO promise_to_pay (organization_id, assigned_to, created_by, customer_id, loan_id, promised_amount, promised_date, status, notes)
      VALUES
-     ($1, $2, 23278, '2026-12-12', 'pending', 'Borrower promised UPI transfer after 4 PM'),
-     ($3, $4, 40333, '2026-12-11', 'pending', 'Will clear via NEFT once hardware invoice settles')`,
-    [customerIds[2], loanIds[2], customerIds[4], loanIds[4]]
+     ($1, $2, $2, $3, $4, 23278, '2026-12-12', 'pending', 'Borrower promised UPI transfer after 4 PM'),
+     ($1, $2, $2, $5, $6, 40333, '2026-12-11', 'pending', 'Will clear via NEFT once hardware invoice settles')`,
+    [orgId, adminUserId, customerIds[2], loanIds[2], customerIds[4], loanIds[4]]
   );
 }

@@ -3,6 +3,8 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { initDatabase, getDbEngine } from './db/index.js';
 import authRoutes from './routes/auth.js';
+import meRoutes from './routes/me.js';
+import auditRoutes from './routes/audit.js';
 import dashboardRoutes from './routes/dashboard.js';
 import customerRoutes from './routes/customers.js';
 import loanRoutes from './routes/loans.js';
@@ -28,6 +30,8 @@ app.get('/api/health', async (req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/me', meRoutes);
+app.use('/api/audit-logs', auditRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/loans', loanRoutes);
@@ -35,7 +39,10 @@ app.use('/api/payments', paymentRoutes);
 app.use('/api/communications', communicationRoutes);
 app.use('/api/reports', reportRoutes);
 
-if (!process.env.VERCEL) {
+const isDirectRun =
+  process.argv[1] && process.argv[1].endsWith('index.js');
+
+if (!process.env.VERCEL && !process.env.NODE_TEST_CONTEXT && isDirectRun) {
   initDatabase()
     .then(() => {
       app.listen(PORT, () => {

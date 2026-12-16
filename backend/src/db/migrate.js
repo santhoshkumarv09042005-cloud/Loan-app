@@ -1,0 +1,77 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const MIGRATIONS_DIR = path.resolve(__dirname, '../../migrations');
+
+function stripPgOnlyBlocks(sql) {
+  return sql.replace(/--\s*PG_ONLY_START[\s\S]*?--\s*PG_ONLY_END/g, '');
+}
+
+export async function runMigrations(pool, engine = 'postgres') {
+  const tableCheck = await pool.query(
+    `SELECT table_name FROM information_schema.tables WHERE table_name = 'schema_migrations'`
+  );
+  if (tableCheck.rows.length === 0) {
+    await pool.query(`
+      CREATE TABLE schema_migrations (
+        filename VARCHAR(255) PRIMARY KEY,
+        applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+  }
+
+  if (!fs.existsSync(MIGRATIONS_DIR)) return [];
+
+  const files = fs
+    .readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+
+  const { rows: appliedRows } = await pool.query('SELECT filename FROM schema_migrations');
+  const appliedSet = new Set(appliedRows.map((r) => r.filename));
+  const newlyApplied = [];
+
+  for (const file of files) {
+    if (appliedSet.has(file)) continue;
+
+    let sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf-8');
+    if (engine !== 'postgres') {
+      sql = stripPgOnlyBlocks(sql);
+    }
+
+    await pool.query('BEGIN');
+    try {
+      await pool.query(sql);
+      await pool.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [file]);
+      await pool.query('COMMIT');
+      newlyApplied.push(file);
+    } catch (err) {
+      await pool.query('ROLLBACK');
+      throw err;
+    }
+  }
+
+  return newlyApplied;
+}
+
+// Allow running directly: node src/db/migrate.js
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectRun) {
+  (async () => {
+    const { initDatabase, getDbEngine } = await import('./index.js');
+    try {
+      const pool = await initDatabase();
+      const applied = await runMigrations(pool, getDbEngine() === 'postgres' ? 'postgres' : 'memory');
+      console.log(`[Migrate] Completed (${getDbEngine()}). Newly applied:`, applied);
+      process.exit(0);
+    } catch (err) {
+      console.error('[Migrate] Failed:', err);
+      process.exit(1);
+    }
+  })();
+}
