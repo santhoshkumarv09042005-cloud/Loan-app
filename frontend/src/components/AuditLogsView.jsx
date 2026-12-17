@@ -6,24 +6,59 @@ import { Pagination, EmptyState, Skeleton } from './ui';
 
 const PAGE_SIZE = 15;
 
+function formatRoleLabel(role = '') {
+  const r = String(role || '').toLowerCase();
+  if (r === 'platform_super_admin' || r === 'super_admin') return 'Super Admin';
+  if (r === 'business_owner') return 'Business Owner';
+  if (r === 'branch_manager') return 'Branch Manager';
+  if (r === 'loan_officer') return 'Loan Officer';
+  if (r === 'collection_agent') return 'Collection Agent';
+  if (r === 'auditor') return 'Auditor';
+  return r
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
 function getActionMeta(action = '', lang = 'en') {
-  const a = action.toLowerCase();
-  if (a.includes('deleted')) {
-    return { label: lang === 'ta' ? 'நீக்கப்பட்டது' : 'Deleted', cls: 'badge-overdue', raw: action };
+  const a = String(action || '').toLowerCase();
+  const humanize = (raw) =>
+    String(raw || '')
+      .replace(/[._]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+      .join(' ');
+
+  if (a === 'support_access_started') {
+    return { label: lang === 'ta' ? 'ஆதரவு அணுகல் தொடங்கியது' : 'Support Access Started', cls: 'badge-info', raw: action };
   }
-  if (a.includes('deactivated') || a.includes('rejected')) {
-    return { label: lang === 'ta' ? 'முடக்கப்பட்டது' : 'Deactivated', cls: 'badge-overdue', raw: action };
+  if (a === 'support_access_revoked') {
+    return { label: lang === 'ta' ? 'ஆதரவு அணுகல் ரத்து' : 'Support Access Revoked', cls: 'badge-overdue', raw: action };
+  }
+  if (a === 'organization.onboard') {
+    return { label: lang === 'ta' ? 'நிறுவனம் இணைக்கப்பட்டது' : 'Organization Onboarded', cls: 'badge-active', raw: action };
+  }
+  if (a === 'user.login') {
+    return { label: lang === 'ta' ? 'பயனர் உள்நுழைவு' : 'User Login', cls: 'badge-info', raw: action };
+  }
+  if (a.includes('deleted')) {
+    return { label: lang === 'ta' ? 'நீக்கப்பட்டது' : humanize(action), cls: 'badge-overdue', raw: action };
+  }
+  if (a.includes('deactivated') || a.includes('rejected') || a.includes('revoked')) {
+    return { label: lang === 'ta' ? 'முடக்கப்பட்டது' : humanize(action), cls: 'badge-overdue', raw: action };
   }
   if (a.includes('reactivated') || a.includes('approved')) {
-    return { label: a.includes('approved') ? (lang === 'ta' ? 'ஒப்புதல்' : 'Approved') : (lang === 'ta' ? 'செயல்படுத்தப்பட்டது' : 'Reactivated'), cls: 'badge-active', raw: action };
+    return { label: a.includes('approved') ? (lang === 'ta' ? 'ஒப்புதல்' : humanize(action)) : (lang === 'ta' ? 'செயல்படுத்தப்பட்டது' : humanize(action)), cls: 'badge-active', raw: action };
   }
   if (a.includes('updated') || a.includes('stage')) {
-    return { label: lang === 'ta' ? 'திருத்தப்பட்டது' : 'Edited', cls: 'badge-pending', raw: action };
+    return { label: lang === 'ta' ? 'திருத்தப்பட்டது' : humanize(action), cls: 'badge-pending', raw: action };
   }
   if (a.includes('created') || a.includes('provisioned') || a.includes('recorded')) {
-    return { label: lang === 'ta' ? 'உருவாக்கப்பட்டது' : 'Created', cls: 'badge-info', raw: action };
+    return { label: lang === 'ta' ? 'உருவாக்கப்பட்டது' : humanize(action), cls: 'badge-info', raw: action };
   }
-  return { label: action, cls: 'badge-info', raw: action };
+  return { label: humanize(action), cls: 'badge-info', raw: action };
 }
 
 function formatDiffVal(v) {
@@ -167,7 +202,7 @@ export default function AuditLogsView({ lang = 'en' }) {
         </div>
       )}
       <div className="card card-flush">
-        <div className="table-toolbar">
+        <div className="table-toolbar audit-filter-bar">
           <div className="search-input-wrap grow" style={{ maxWidth: 360 }}>
             <Search size={15} />
             <input
@@ -195,7 +230,7 @@ export default function AuditLogsView({ lang = 'en' }) {
               </option>
             ))}
           </select>
-          <div className="row row-gap-2 row-wrap" style={{ marginLeft: 'auto' }}>
+          <div className="row row-between row-gap-2 row-wrap" style={{ marginLeft: 'auto' }}>
             <span className="pill-meta">{filtered.length} {lang === 'ta' ? 'பதிவுகள்' : 'entries'}</span>
             <button className="btn btn-secondary" onClick={fetchLogs} disabled={loading}>
               <RefreshCw size={15} />
@@ -211,95 +246,170 @@ export default function AuditLogsView({ lang = 'en' }) {
           </div>
         )}
 
-        <div className="table-wrap">
-          {loading ? (
-            <div style={{ padding: 32 }}>
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} style={{ marginBottom: 12 }}><Skeleton height={18} /></div>
-              ))}
-            </div>
-          ) : paged.length === 0 ? (
-            <EmptyState icon={Inbox} title={lang === 'ta' ? 'தணிக்கை பதிவுகள் இல்லை.' : 'No audit log entries match your filter.'} />
-          ) : (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>{lang === 'ta' ? 'நேரம்' : 'Timestamp'}</th>
-                  <th>{lang === 'ta' ? 'பயனர்' : 'Who'}</th>
-                  <th>{lang === 'ta' ? 'செயல்' : 'Action'}</th>
-                  <th>{lang === 'ta' ? 'இலக்கு' : 'Target'}</th>
-                  <th>{lang === 'ta' ? 'மாற்றங்கள்' : 'What Changed'}</th>
-                  <th>{lang === 'ta' ? 'காரணம்' : 'Reason'}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {paged.map((log) => {
-                  const meta = getActionMeta(log.action, lang);
-                  const changeEntries = log.changes && typeof log.changes === 'object' ? Object.entries(log.changes) : [];
-                  return (
-                    <tr key={log.id}>
-                      <td className="nowrap text-sm tabular" style={{ color: 'var(--text-secondary)' }}>
-                        {new Date(log.created_at).toLocaleString()}
-                      </td>
-                      <td>
-                        <div className="row row-gap-2" style={{ flexWrap: 'wrap' }}>
-                          <span className="font-medium text-md">{log.actor_name || 'System'}</span>
-                          {log.actor_role && (
-                            <span className="pill-meta" style={{ fontSize: 10 }}>{log.actor_role}</span>
-                          )}
-                        </div>
-                        {log.actor_email && <div className="cell-sub">{log.actor_email}</div>}
-                      </td>
-                      <td>
-                        <span className={`badge badge-dot ${meta.cls}`} title={meta.raw}>
-                          {meta.label}
-                        </span>
-                        <div className="cell-sub mono" style={{ fontSize: 10, marginTop: 2 }}>{log.action}</div>
-                      </td>
-                      <td className="text-sm nowrap">
-                        <span className="chip">
-                          {log.resource_type}
-                          {log.resource_id ? ` #${log.resource_id}` : ''}
-                        </span>
-                      </td>
-                      <td style={{ minWidth: 200, maxWidth: 320 }}>
-                        {changeEntries.length === 0 ? (
-                          <span className="muted text-xs">—</span>
-                        ) : (
-                          <div className="row row-wrap" style={{ gap: 4 }}>
-                            {changeEntries.map(([field, diff]) => (
-                              <span key={field} className="chip" style={{ fontSize: 11, padding: '2px 8px' }}>
-                                <strong>{field}:</strong>{' '}
-                                {diff?.changed ? (
-                                  <span>{lang === 'ta' ? 'மாற்றப்பட்டது' : 'Changed'}</span>
-                                ) : (
-                                  <>
-                                    <span className="muted">{formatDiffVal(diff?.before)}</span>
-                                    <ArrowRight size={10} />
-                                    <span>{formatDiffVal(diff?.after)}</span>
-                                  </>
-                                )}
-                              </span>
-                            ))}
+        {loading ? (
+          <div style={{ padding: 32 }}>
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} style={{ marginBottom: 12 }}><Skeleton height={18} /></div>
+            ))}
+          </div>
+        ) : paged.length === 0 ? (
+          <EmptyState icon={Inbox} title={lang === 'ta' ? 'தணிக்கை பதிவுகள் இல்லை.' : 'No audit log entries match your filter.'} />
+        ) : (
+          <>
+            {/* Desktop Table View */}
+            <div className="table-wrap desktop-only">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>{lang === 'ta' ? 'நேரம்' : 'Timestamp'}</th>
+                    <th style={{ padding: '12px 16px', minWidth: 180 }}>{lang === 'ta' ? 'பயனர்' : 'Who'}</th>
+                    <th style={{ padding: '12px 16px', minWidth: 170 }}>{lang === 'ta' ? 'செயல்' : 'Action'}</th>
+                    <th style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>{lang === 'ta' ? 'இலக்கு' : 'Target'}</th>
+                    <th style={{ padding: '12px 16px', minWidth: 140 }}>{lang === 'ta' ? 'மாற்றங்கள்' : 'What Changed'}</th>
+                    <th style={{ padding: '12px 16px', minWidth: 200, maxWidth: 280 }}>{lang === 'ta' ? 'காரணம்' : 'Reason'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paged.map((log) => {
+                    const meta = getActionMeta(log.action, lang);
+                    const changeEntries = log.changes && typeof log.changes === 'object' ? Object.entries(log.changes) : [];
+                    const roleText = log.actor_role ? formatRoleLabel(log.actor_role) : null;
+                    const showRawCode = meta.raw && meta.label.toLowerCase() !== meta.raw.toLowerCase();
+                    return (
+                      <tr key={log.id}>
+                        <td className="text-sm tabular" style={{ padding: '14px 16px', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
+                          {new Date(log.created_at).toLocaleString('en-IN', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </td>
+                        <td style={{ padding: '14px 16px', minWidth: 180 }}>
+                          <div className="row row-gap-2" style={{ flexWrap: 'wrap' }}>
+                            <span className="font-medium text-sm">{log.actor_name || 'System'}</span>
+                            {roleText && (
+                              <span className="pill-meta" style={{ fontSize: 12 }}>{roleText}</span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td className="text-sm" style={{ maxWidth: 240 }}>
-                        {log.reason ? (
-                          <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                            {log.reason}
+                          {log.actor_email && <div className="cell-sub">{log.actor_email}</div>}
+                        </td>
+                        <td style={{ padding: '14px 16px', minWidth: 170 }}>
+                          <span className={`badge badge-dot ${meta.cls}`} title={meta.raw}>
+                            {meta.label}
                           </span>
-                        ) : (
-                          <span className="muted">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
+                          {showRawCode && (
+                            <div className="cell-sub mono" style={{ fontSize: 12, marginTop: 3 }}>
+                              {log.action}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-sm" style={{ padding: '14px 16px', whiteSpace: 'nowrap' }}>
+                          <span className="chip">
+                            {log.resource_type}
+                            {log.resource_id ? ` #${log.resource_id}` : ''}
+                          </span>
+                        </td>
+                        <td style={{ padding: '14px 16px', minWidth: 140, maxWidth: 280 }}>
+                          {changeEntries.length === 0 ? (
+                            <span className="muted text-xs">—</span>
+                          ) : (
+                            <div className="row row-wrap" style={{ gap: 4 }}>
+                              {changeEntries.map(([field, diff]) => (
+                                <span key={field} className="chip" style={{ fontSize: 12, padding: '2px 8px' }}>
+                                  <strong>{field}:</strong>{' '}
+                                  {diff?.changed ? (
+                                    <span>{lang === 'ta' ? 'மாற்றப்பட்டது' : 'Changed'}</span>
+                                  ) : (
+                                    <>
+                                      <span className="muted">{formatDiffVal(diff?.before)}</span>
+                                      <ArrowRight size={11} />
+                                      <span>{formatDiffVal(diff?.after)}</span>
+                                    </>
+                                  )}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-sm" style={{ padding: '14px 16px', minWidth: 200, maxWidth: 280, whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                          {log.reason ? (
+                            <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {log.reason}
+                            </span>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Card View */}
+            <div className="mobile-only audit-mobile-list">
+              {paged.map((log) => {
+                const meta = getActionMeta(log.action, lang);
+                const changeEntries = log.changes && typeof log.changes === 'object' ? Object.entries(log.changes) : [];
+                const roleText = log.actor_role ? formatRoleLabel(log.actor_role) : null;
+                const showRawCode = meta.raw && meta.label.toLowerCase() !== meta.raw.toLowerCase();
+                return (
+                  <div key={log.id} className="audit-mobile-card">
+                    <div className="row row-between row-wrap row-gap-2">
+                      <span className={`badge badge-dot ${meta.cls}`}>{meta.label}</span>
+                      <span className="text-xs muted tabular">
+                        {new Date(log.created_at).toLocaleString('en-IN', {
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        })}
+                      </span>
+                    </div>
+                    {showRawCode && (
+                      <div className="text-xs muted mono">{log.action}</div>
+                    )}
+                    <div>
+                      <div className="row row-gap-2 row-wrap">
+                        <strong className="text-sm">{log.actor_name || 'System'}</strong>
+                        {roleText && <span className="pill-meta" style={{ fontSize: 12 }}>{roleText}</span>}
+                      </div>
+                      {log.actor_email && <div className="text-xs muted">{log.actor_email}</div>}
+                    </div>
+                    <div className="row row-gap-2 row-wrap">
+                      <span className="chip" style={{ fontSize: 12 }}>
+                        {log.resource_type}
+                        {log.resource_id ? ` #${log.resource_id}` : ''}
+                      </span>
+                    </div>
+                    {changeEntries.length > 0 && (
+                      <div className="row row-wrap" style={{ gap: 4 }}>
+                        {changeEntries.map(([field, diff]) => (
+                          <span key={field} className="chip" style={{ fontSize: 12, padding: '2px 8px' }}>
+                            <strong>{field}:</strong>{' '}
+                            {diff?.changed ? (
+                              <span>{lang === 'ta' ? 'மாற்றப்பட்டது' : 'Changed'}</span>
+                            ) : (
+                              <>
+                                <span className="muted">{formatDiffVal(diff?.before)}</span>
+                                <ArrowRight size={11} />
+                                <span>{formatDiffVal(diff?.after)}</span>
+                              </>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {log.reason && (
+                      <div className="text-sm" style={{ color: 'var(--text-primary)' }}>
+                        <span className="muted">{lang === 'ta' ? 'காரணம்: ' : 'Reason: '}</span>
+                        {log.reason}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
 
         {!loading && filtered.length > 0 && (
           <Pagination
