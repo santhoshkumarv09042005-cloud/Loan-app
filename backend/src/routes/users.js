@@ -419,16 +419,19 @@ router.patch('/:id/status', authenticateToken, requirePermission('employees', 'u
       return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
     }
 
-    const existingRes = await query(
-      `SELECT id, organization_id, name, email, role, is_active
-       FROM users WHERE id = $1 AND organization_id = $2`,
-      [targetId, req.auth.organizationId]
-    );
+    const superAdmin = isSuperAdmin(req.auth);
+    const existingRes = superAdmin
+      ? await query(`SELECT id, organization_id, name, email, role, is_active FROM users WHERE id = $1`, [targetId])
+      : await query(
+          `SELECT id, organization_id, name, email, role, is_active
+           FROM users WHERE id = $1 AND organization_id = $2`,
+          [targetId, req.auth.organizationId]
+        );
     const targetUser = existingRes.rows[0];
     if (!targetUser) {
       return res.status(404).json({ error: 'User not found' });
     }
-    if (!isSuperAdmin(req.auth) && SUPER_ADMIN_ROLES.includes(targetUser.role)) {
+    if (!superAdmin && SUPER_ADMIN_ROLES.includes(targetUser.role)) {
       return res.status(403).json({ error: 'Business Owners cannot modify a Super Admin account' });
     }
 
@@ -438,11 +441,11 @@ router.patch('/:id/status', authenticateToken, requirePermission('employees', 'u
            deactivation_reason = $2
        WHERE id = $3 AND organization_id = $4
        RETURNING id, organization_id, branch_id, name, email, role, branch_name, is_active, deactivation_reason, created_at`,
-      [is_active, is_active ? null : validReason, targetId, req.auth.organizationId]
+      [is_active, is_active ? null : validReason, targetId, targetUser.organization_id]
     );
 
     await writeAuditLog(null, {
-      organizationId: req.auth.organizationId,
+      organizationId: targetUser.organization_id,
       actorUserId: req.auth.userId,
       action: is_active ? 'user.reactivated' : 'user.deactivated',
       resourceType: 'user',

@@ -731,11 +731,30 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     assert.equal(profileUpd.status, 200);
     assert.equal(profileUpd.data.organization.settings.loan_prefix, 'CAU-LN');
 
-    // Super admin CAN upgrade operating_mode -> 200
+    // Super admin CAN inspect ANY organization by ID and upgrade operating_mode/modules/status -> 200
+    const superMe = await api('/api/auth/me', { token: superToken });
+    assert.equal(superMe.status, 200);
+    assert.equal(superMe.data.user.role, 'super_admin');
+
+    const superGetOrg2 = await api(`/api/organizations/${newOrgId}`, { token: superToken });
+    assert.equal(superGetOrg2.status, 200);
+    assert.equal(superGetOrg2.data.organization.id, newOrgId);
+    assert.ok(superGetOrg2.data.owner);
+
+    // Business owner from Org 1 gets 403 on Org 2
+    const owner1GetOrg2 = await api(`/api/organizations/${newOrgId}`, { token: org.owner.token });
+    assert.equal(owner1GetOrg2.status, 403);
+    const owner1PatchOrg2 = await api(`/api/organizations/${newOrgId}`, {
+      method: 'PATCH',
+      token: org.owner.token,
+      body: { name: 'Hijack' },
+    });
+    assert.equal(owner1PatchOrg2.status, 403);
+
     const superModeUpd = await api(`/api/organizations/${newOrgId}`, {
       method: 'PATCH',
       token: superToken,
-      body: { operating_mode: 'enterprise' },
+      body: { operating_mode: 'enterprise', status: 'active', enabled_modules: ['dashboard', 'customers', 'loans', 'settings'] },
     });
     assert.equal(superModeUpd.status, 200);
     assert.equal(superModeUpd.data.organization.operating_mode, 'enterprise');

@@ -21,7 +21,10 @@ router.post('/login', async (req, res) => {
     if (!valid) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
-    const token = signToken(user);
+    const normalizedRole = ['platform_super_admin', 'super_admin'].includes(user.role)
+      ? 'super_admin'
+      : user.role;
+    const token = signToken({ ...user, role: normalizedRole });
 
     await writeAuditLog(null, {
       organizationId: user.organization_id,
@@ -41,7 +44,7 @@ router.post('/login', async (req, res) => {
         branch_id: user.branch_id,
         name: user.name,
         email: user.email,
-        role: user.role,
+        role: normalizedRole,
         branch_name: user.branch_name,
         preferred_lang: user.preferred_lang,
       },
@@ -61,6 +64,9 @@ router.post('/register', (req, res) => {
 
 router.get('/me', authenticateToken, async (req, res) => {
   try {
+    const isSuper =
+      ['platform_super_admin', 'super_admin'].includes(req.auth.user.role) ||
+      ['platform_super_admin', 'super_admin'].includes(req.auth.roleSlug);
     res.json({
       user: {
         id: req.auth.userId,
@@ -68,7 +74,7 @@ router.get('/me', authenticateToken, async (req, res) => {
         branch_id: req.auth.branchId,
         name: req.auth.user.name,
         email: req.auth.user.email,
-        role: req.auth.roleSlug || req.auth.user.role,
+        role: isSuper ? 'super_admin' : req.auth.roleSlug || req.auth.user.role,
         branch_name: req.auth.user.branch_name,
         preferred_lang: req.auth.user.preferred_lang,
       },

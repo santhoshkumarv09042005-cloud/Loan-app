@@ -37,6 +37,7 @@ import CommHubView from './components/CommHubView';
 import CalculatorView from './components/CalculatorView';
 import ReportsView from './components/ReportsView';
 import WorkspaceSettingsView from './components/WorkspaceSettingsView';
+import OrganizationsView from './components/OrganizationsView';
 import AuditLogsView from './components/AuditLogsView';
 import CreateLoanModal from './components/CreateLoanModal';
 import RecordPaymentModal from './components/RecordPaymentModal';
@@ -726,8 +727,11 @@ export default function App() {
               <ReportsView lang={lang} />
             </RequirePermission>
           )}
-          {(activeTab === 'organizations' || activeTab === 'platform_dashboard') && effectiveRole === 'super_admin' && (
-            <WorkspaceSettingsView lang={lang} section="organizations" />
+          {activeTab === 'platform_dashboard' && effectiveRole === 'super_admin' && (
+            <OrganizationsView lang={lang} showSummary />
+          )}
+          {activeTab === 'organizations' && effectiveRole === 'super_admin' && (
+            <OrganizationsView lang={lang} />
           )}
           {activeTab === 'branches' && (
             <RequirePermission module="dashboard" action="view" checkModule={false} lang={lang}>

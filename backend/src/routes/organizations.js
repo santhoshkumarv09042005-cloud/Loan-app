@@ -32,12 +32,90 @@ router.get('/organizations', authenticateToken, async (req, res) => {
     }
     const { rows } = await query(`
       SELECT o.*,
+        (SELECT COUNT(*)::int FROM branches b WHERE b.organization_id = o.id) AS branches_count,
+        (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS staff_count,
+        (SELECT COUNT(*)::int FROM customers c WHERE c.organization_id = o.id) AS customers_count,
+        (SELECT COUNT(*)::int FROM loans l WHERE l.organization_id = o.id AND l.status != 'closed') AS active_loans_count,
         (SELECT COUNT(*)::int FROM branches b WHERE b.organization_id = o.id) AS branch_count,
         (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS user_count
       FROM organizations o
       ORDER BY o.id ASC
     `);
-    res.json({ organizations: rows });
+    const ownersRes = await query(`
+      SELECT DISTINCT ON (organization_id) organization_id, id, name, email, is_active
+      FROM users
+      WHERE role = 'business_owner'
+      ORDER BY organization_id, id ASC
+    `);
+    const ownerByOrg = new Map(ownersRes.rows.map((o) => [o.organization_id, o]));
+    const enriched = rows.map((org) => {
+      const owner = ownerByOrg.get(org.id) || null;
+      return {
+        ...org,
+        status: org.status || 'active',
+        owner,
+        owner_name: owner?.name || null,
+        owner_email: owner?.email || null,
+      };
+    });
+    res.json({ organizations: enriched });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/organizations/:id (Super Admin any org; Business Owner own org only)
+router.get('/organizations/:id', authenticateToken, async (req, res) => {
+  try {
+    if (!isOwnerOrSuper(req.auth)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const targetOrgId = Number(req.params.id);
+    if (!isSuperAdmin(req.auth) && targetOrgId !== req.auth.organizationId) {
+      return res.status(403).json({ error: 'Business Owners can only view their own organization' });
+    }
+
+    const orgRes = await query('SELECT * FROM organizations WHERE id = $1', [targetOrgId]);
+    const organization = orgRes.rows[0];
+    if (!organization) {
+      return res.status(404).json({ error: 'Organization not found' });
+    }
+
+    const [branchesRes, staffRes, rolesRes, countsRes] = await Promise.all([
+      query('SELECT * FROM branches WHERE organization_id = $1 ORDER BY id ASC', [targetOrgId]),
+      query(
+        `SELECT u.id, u.organization_id, u.branch_id, u.name, u.email, u.role, u.branch_name, u.is_active, u.deactivation_reason, u.created_at,
+                r.slug AS role_slug, r.name AS role_name, r.record_scope
+         FROM users u
+         LEFT JOIN user_roles ur ON ur.user_id = u.id AND ur.organization_id = u.organization_id
+         LEFT JOIN roles r ON r.id = ur.role_id AND r.organization_id = u.organization_id
+         WHERE u.organization_id = $1
+         ORDER BY u.id ASC`,
+        [targetOrgId]
+      ),
+      query('SELECT id, name, slug, record_scope, approval_limit FROM roles WHERE organization_id = $1 ORDER BY id ASC', [
+        targetOrgId,
+      ]),
+      query(
+        `SELECT
+          (SELECT COUNT(*)::int FROM customers WHERE organization_id = $1) AS customers_count,
+          (SELECT COUNT(*)::int FROM loans WHERE organization_id = $1 AND status != 'closed') AS active_loans_count`,
+        [targetOrgId]
+      ),
+    ]);
+
+    const owner = staffRes.rows.find((u) => u.role === 'business_owner' || u.role_slug === 'business_owner') || null;
+    res.json({
+      organization: {
+        ...organization,
+        status: organization.status || 'active',
+        ...(countsRes.rows[0] || {}),
+      },
+      branches: branchesRes.rows,
+      owner,
+      staff: staffRes.rows,
+      roles: rolesRes.rows,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -187,17 +265,38 @@ router.patch('/organizations/:id', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Organization not found' });
     }
 
-    const { name, operating_mode, enabled_modules, currency, locale, settings, reason = null } = req.body || {};
-    if (!superAdmin && (operating_mode !== undefined || enabled_modules !== undefined || currency !== undefined)) {
+    const {
+      name,
+      operating_mode,
+      enabled_modules,
+      currency,
+      locale,
+      status,
+      phone,
+      address,
+      receipt_prefix,
+      settings,
+      reason = null,
+    } = req.body || {};
+    if (
+      !superAdmin &&
+      (operating_mode !== undefined || enabled_modules !== undefined || currency !== undefined || status !== undefined)
+    ) {
       return res.status(403).json({
-        error: 'Only Platform Super Admin can change operating mode, enabled modules, or currency',
+        error: 'Only Platform Super Admin can change operating mode, enabled modules, currency, or status',
       });
     }
+    if (status !== undefined && !['active', 'suspended'].includes(status)) {
+      return res.status(400).json({ error: "status must be 'active' or 'suspended'" });
+    }
 
-    const mergedSettings =
+    const baseSettings =
       settings && typeof settings === 'object'
         ? { ...(beforeRes.rows[0].settings || {}), ...settings }
-        : null;
+        : { ...(beforeRes.rows[0].settings || {}) };
+    if (phone !== undefined) baseSettings.phone = phone;
+    if (address !== undefined) baseSettings.address = address;
+    if (receipt_prefix !== undefined) baseSettings.loan_prefix = receipt_prefix;
 
     const { rows } = await query(
       `UPDATE organizations
@@ -206,9 +305,13 @@ router.patch('/organizations/:id', authenticateToken, async (req, res) => {
            enabled_modules = COALESCE($3::jsonb, enabled_modules),
            currency = COALESCE($4, currency),
            locale = COALESCE($5, locale),
-           settings = COALESCE($6::jsonb, settings),
+           status = COALESCE($6, status),
+           phone = COALESCE($7, phone),
+           address = COALESCE($8, address),
+           receipt_prefix = COALESCE($9, receipt_prefix),
+           settings = $10::jsonb,
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $7
+       WHERE id = $11
        RETURNING *`,
       [
         name ?? null,
@@ -216,7 +319,11 @@ router.patch('/organizations/:id', authenticateToken, async (req, res) => {
         enabled_modules ? JSON.stringify(enabled_modules) : null,
         currency ?? null,
         locale ?? null,
-        mergedSettings ? JSON.stringify(mergedSettings) : null,
+        status ?? null,
+        phone ?? null,
+        address ?? null,
+        receipt_prefix ?? null,
+        JSON.stringify(baseSettings),
         targetOrgId,
       ]
     );
