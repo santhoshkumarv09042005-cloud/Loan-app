@@ -2,7 +2,7 @@ import express from 'express';
 import { query, getPool } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
-import { writeAuditLog } from '../utils/audit.js';
+import { writeAuditLog, validateAuditReason } from '../utils/audit.js';
 
 const router = express.Router();
 
@@ -95,6 +95,7 @@ router.get('/', authenticateToken, requirePermission('customers', 'view'), async
     const sql = `
       SELECT c.*,
         COALESCE(ls.loan_count, 0)::int AS loan_count,
+        COALESCE(ps.payment_count, 0)::int AS payment_count,
         COALESCE(ls.principal_outstanding, 0)::numeric AS principal_outstanding,
         COALESCE(ls.interest_outstanding, 0)::numeric AS interest_outstanding,
         COALESCE(sched.paid_installments, 0)::int AS paid_installments,
@@ -110,6 +111,12 @@ router.get('/', authenticateToken, requirePermission('customers', 'view'), async
         WHERE organization_id = $1
         GROUP BY customer_id
       ) ls ON ls.customer_id = c.id
+      LEFT JOIN (
+        SELECT customer_id, COUNT(id)::int AS payment_count
+        FROM payments
+        WHERE organization_id = $1
+        GROUP BY customer_id
+      ) ps ON ps.customer_id = c.id
       LEFT JOIN (
         SELECT l.customer_id,
           COALESCE(SUM(CASE WHEN rs.status = 'paid' THEN 1 ELSE 0 END), 0)::int AS paid_installments,
@@ -130,12 +137,17 @@ router.get('/', authenticateToken, requirePermission('customers', 'view'), async
     `;
 
     const { rows } = await query(sql, params);
-    const enriched = rows.map((row) => ({
-      ...row,
-      kyc_status: row.kyc_status || 'pending',
-      kyc_verified: row.kyc_status === 'verified',
-      trust_score: computeTrustScore(row.paid_installments, row.overdue_installments),
-    }));
+    const enriched = rows.map((row) => {
+      const hasActivity = Number(row.loan_count || 0) > 0 || Number(row.payment_count || 0) > 0;
+      return {
+        ...row,
+        kyc_status: row.kyc_status || 'pending',
+        kyc_verified: row.kyc_status === 'verified',
+        trust_score: computeTrustScore(row.paid_installments, row.overdue_installments),
+        has_activity: hasActivity,
+        can_hard_delete: !hasActivity,
+      };
+    });
     res.json(enriched);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -222,11 +234,14 @@ async function loadCustomer360(req, res) {
     const kycCheck = verifRes.rows.find((v) => v.check_type === 'kyc_id');
     const kycStatus = kycCheck ? kycCheck.status : 'pending';
     const schedRow = schedStatsRes.rows[0] || {};
+    const hasActivity = loansRes.rows.length > 0 || paymentsRes.rows.length > 0;
     const customerRecord = {
       ...custRes.rows[0],
       kyc_status: kycStatus,
       kyc_verified: kycStatus === 'verified',
       trust_score: computeTrustScore(schedRow.paid_installments, schedRow.overdue_installments),
+      has_activity: hasActivity,
+      can_hard_delete: !hasActivity,
     };
 
     res.json({
@@ -676,9 +691,72 @@ router.post('/:id/verifications', authenticateToken, requirePermission('customer
   }
 });
 
+// Soft Deactivate / Reactivate Customer (with mandatory reason)
+router.patch('/:id/status', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
+  try {
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (!['platform_super_admin', 'super_admin', 'business_owner', 'branch_manager'].includes(roleSlug)) {
+      return res.status(403).json({ error: 'Only Super Admin, Business Owner, or Branch Manager can change customer status' });
+    }
+    const { is_active, reason } = req.body || {};
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ error: 'is_active boolean is required' });
+    }
+    const validReason = validateAuditReason(reason);
+    if (!validReason) {
+      return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
+    }
+
+    const customerId = Number(req.params.id);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: '',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const beforeRes = await query(`SELECT * FROM customers WHERE id = $1 AND ${scope.clause}`, [
+      customerId,
+      ...scope.params,
+    ]);
+    const existing = beforeRes.rows[0];
+    if (!existing) return res.status(404).json({ error: 'Customer not found' });
+
+    const { rows } = await query(
+      `UPDATE customers
+       SET is_active = $1,
+           deactivation_reason = $2
+       WHERE id = $3 AND organization_id = $4
+       RETURNING *`,
+      [is_active, is_active ? null : validReason, customerId, req.auth.organizationId]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: is_active ? 'customer.reactivated' : 'customer.deactivated',
+      resourceType: 'customer',
+      resourceId: customerId,
+      reason: validReason,
+      beforeState: { is_active: existing.is_active },
+      afterState: { is_active },
+      req,
+    });
+
+    res.json({ customer: rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Safe Customer Delete (allowed ONLY when customer has zero loans and zero payments)
 router.delete('/:id', authenticateToken, requirePermission('customers', 'delete'), async (req, res) => {
   try {
+    const validReason = validateAuditReason(req.body?.reason);
+    if (!validReason) {
+      return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
+    }
     const customerId = Number(req.params.id);
     const scope = buildScopeFilter({
       auth: req.auth,
@@ -738,7 +816,7 @@ router.delete('/:id', authenticateToken, requirePermission('customers', 'delete'
         action: 'customer.deleted',
         resourceType: 'customer',
         resourceId: customerId,
-        reason: 'Hard-deleted zero-history customer record',
+        reason: validReason,
         beforeState: {
           id: targetCustomer.id,
           customer_code: targetCustomer.customer_code,

@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { query, getPool } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/authz.js';
-import { writeAuditLog } from '../utils/audit.js';
+import { writeAuditLog, validateAuditReason } from '../utils/audit.js';
 
 const router = express.Router();
 
@@ -21,9 +21,9 @@ function isAdminUser(auth) {
 router.get('/', authenticateToken, requirePermission('employees', 'view'), async (req, res) => {
   try {
     const orgId = req.auth.organizationId;
-    const [usersRes, rolesRes, branchesRes] = await Promise.all([
+    const [usersRes, rolesRes, branchesRes, activityRes] = await Promise.all([
       query(
-        `SELECT u.id, u.name, u.email, u.role, u.branch_id, u.branch_name, u.is_active, u.created_at,
+        `SELECT u.id, u.name, u.email, u.role, u.branch_id, u.branch_name, u.is_active, u.deactivation_reason, u.created_at,
                 r.slug AS role_slug, r.name AS role_name, r.record_scope
          FROM users u
          LEFT JOIN user_roles ur ON ur.user_id = u.id AND ur.organization_id = u.organization_id
@@ -46,14 +46,38 @@ router.get('/', authenticateToken, requirePermission('employees', 'view'), async
          ORDER BY id ASC`,
         [orgId]
       ),
+      Promise.all([
+        query(`SELECT created_by FROM loans WHERE organization_id = $1`, [orgId]),
+        query(`SELECT approved_by FROM loans WHERE organization_id = $1`, [orgId]),
+        query(`SELECT assigned_to FROM loans WHERE organization_id = $1`, [orgId]),
+        query(`SELECT recorded_by FROM payments WHERE organization_id = $1`, [orgId]),
+        query(`SELECT verified_by FROM customer_verifications WHERE organization_id = $1`, [orgId]),
+        query(`SELECT created_by FROM customers WHERE organization_id = $1`, [orgId]),
+        query(`SELECT assigned_to FROM customers WHERE organization_id = $1`, [orgId]),
+        query(`SELECT actor_user_id FROM audit_logs WHERE organization_id = $1`, [orgId]),
+      ]).then((results) => ({
+        rows: results.flatMap((r) => r.rows),
+      })),
     ]);
+
+    const activeUserIds = new Set(
+      activityRes.rows.map((r) => Object.values(r)[0]).filter((v) => v != null).map(Number)
+    );
+    const enrichedUsers = usersRes.rows.map((u) => {
+      const hasActivity = activeUserIds.has(Number(u.id));
+      return {
+        ...u,
+        has_activity: hasActivity,
+        can_hard_delete: !hasActivity && Number(u.id) !== Number(req.auth.userId),
+      };
+    });
 
     const assignableRoles = isSuperAdmin(req.auth)
       ? rolesRes.rows
       : rolesRes.rows.filter((r) => ALLOWED_STAFF_ROLES.includes(r.slug));
 
     res.json({
-      users: usersRes.rows,
+      users: enrichedUsers,
       roles: assignableRoles,
       branches: branchesRes.rows,
     });
@@ -200,7 +224,7 @@ router.patch('/:id', authenticateToken, requirePermission('employees', 'update')
       return res.status(403).json({ error: 'Business Owners cannot edit a Super Admin account' });
     }
 
-    const { full_name, name, role_id, role_slug, branch_id, password, is_active } = req.body;
+    const { full_name, name, role_id, role_slug, branch_id, password, is_active, reason = null } = req.body;
     const nextName = (full_name ?? name ?? '').trim() || targetUser.name;
     const targetOrgId = targetUser.organization_id;
 
@@ -309,6 +333,7 @@ router.patch('/:id', authenticateToken, requirePermission('employees', 'update')
         action: 'user.updated',
         resourceType: 'user',
         resourceId: targetId,
+        reason: typeof reason === 'string' && reason.trim() ? reason.trim() : null,
         beforeState: {
           name: targetUser.name,
           role: targetUser.role,
@@ -348,9 +373,13 @@ router.patch('/:id/status', authenticateToken, requirePermission('employees', 'u
     if (targetId === req.auth.userId) {
       return res.status(400).json({ error: 'You cannot deactivate your own account' });
     }
-    const { is_active, reason = '' } = req.body;
+    const { is_active, reason } = req.body || {};
     if (typeof is_active !== 'boolean') {
       return res.status(400).json({ error: 'is_active boolean is required' });
+    }
+    const validReason = validateAuditReason(reason);
+    if (!validReason) {
+      return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
     }
 
     const existingRes = await query(
@@ -367,9 +396,12 @@ router.patch('/:id/status', authenticateToken, requirePermission('employees', 'u
     }
 
     const { rows } = await query(
-      `UPDATE users SET is_active = $1 WHERE id = $2 AND organization_id = $3
-       RETURNING id, organization_id, branch_id, name, email, role, branch_name, is_active, created_at`,
-      [is_active, targetId, req.auth.organizationId]
+      `UPDATE users
+       SET is_active = $1,
+           deactivation_reason = $2
+       WHERE id = $3 AND organization_id = $4
+       RETURNING id, organization_id, branch_id, name, email, role, branch_name, is_active, deactivation_reason, created_at`,
+      [is_active, is_active ? null : validReason, targetId, req.auth.organizationId]
     );
 
     await writeAuditLog(null, {
@@ -378,7 +410,7 @@ router.patch('/:id/status', authenticateToken, requirePermission('employees', 'u
       action: is_active ? 'user.reactivated' : 'user.deactivated',
       resourceType: 'user',
       resourceId: targetId,
-      reason: reason || (is_active ? 'Reactivated staff account' : 'Deactivated staff account'),
+      reason: validReason,
       beforeState: { is_active: targetUser.is_active },
       afterState: { is_active },
       req,
@@ -399,6 +431,10 @@ router.delete('/:id', authenticateToken, requirePermission('employees', 'delete'
     const targetId = Number(req.params.id);
     if (targetId === req.auth.userId) {
       return res.status(400).json({ error: 'You cannot delete your own account' });
+    }
+    const validReason = validateAuditReason(req.body?.reason);
+    if (!validReason) {
+      return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
     }
 
     const existingRes = await query(
@@ -456,7 +492,7 @@ router.delete('/:id', authenticateToken, requirePermission('employees', 'delete'
         action: 'user.deleted',
         resourceType: 'user',
         resourceId: targetId,
-        reason: 'Hard-deleted zero-activity user account',
+        reason: validReason,
         beforeState: { id: targetUser.id, email: targetUser.email, role: targetUser.role },
         req,
       });

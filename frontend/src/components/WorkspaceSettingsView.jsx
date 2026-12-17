@@ -3,6 +3,7 @@ import { Settings, ShieldCheck, CheckCircle2, AlertTriangle, Info, Lock, UserPlu
 import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { formatINR } from '../i18n/translations';
+import ReasonModal from './ReasonModal';
 
 const OPERATING_MODES = [
   {
@@ -126,9 +127,8 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
   const [editTargetUser, setEditTargetUser] = useState(null);
   const [editForm, setEditForm] = useState({ name: '', role_slug: '', branch_id: '', password: '' });
   const [editUserError, setEditUserError] = useState(null);
-  const [deleteTargetUser, setDeleteTargetUser] = useState(null);
-  const [deleteUserError, setDeleteUserError] = useState(null);
-  const [deleteUserConflict, setDeleteUserConflict] = useState(false);
+  const [reasonModalState, setReasonModalState] = useState(null); // { mode: 'delete' | 'deactivate' | 'reactivate', user }
+  const [reasonModalError, setReasonModalError] = useState('');
   const [userActionBusy, setUserActionBusy] = useState(false);
 
   async function loadStaffDirectory() {
@@ -231,20 +231,27 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
     }
   }
 
-  async function handleConfirmDeleteUser() {
-    if (!deleteTargetUser) return;
+  async function handleConfirmReasonAction(reason) {
+    if (!reasonModalState) return;
     setUserActionBusy(true);
-    setDeleteUserError(null);
-    setDeleteUserConflict(false);
+    setReasonModalError('');
     try {
-      await apiFetch(`/users/${deleteTargetUser.id}`, { method: 'DELETE' });
-      setDeleteTargetUser(null);
+      const { mode, user: target } = reasonModalState;
+      if (mode === 'delete') {
+        await apiFetch(`/users/${target.id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ reason }),
+        });
+      } else {
+        await apiFetch(`/users/${target.id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: mode === 'reactivate', reason }),
+        });
+      }
+      setReasonModalState(null);
       await loadStaffDirectory();
     } catch (err) {
-      setDeleteUserError(err.message);
-      if (err.message?.toLowerCase().includes('operational history') || err.message?.toLowerCase().includes('deactivate')) {
-        setDeleteUserConflict(true);
-      }
+      setReasonModalError(err.message);
     } finally {
       setUserActionBusy(false);
     }
@@ -644,7 +651,20 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
                                       type="button"
                                       className="btn btn-xs btn-secondary"
                                       disabled={userActionBusy}
-                                      onClick={() => handleToggleUserStatus(u, !active)}
+                                      title={
+                                        u.can_hard_delete === false
+                                          ? (lang === 'ta'
+                                              ? 'செயல்பாட்டு வரலாறு உள்ளதால் முடக்க மட்டுமே முடியும்'
+                                              : 'Has operational history — deactivate instead of deleting')
+                                          : undefined
+                                      }
+                                      onClick={() => {
+                                        setReasonModalState({
+                                          mode: active ? 'deactivate' : 'reactivate',
+                                          user: u,
+                                        });
+                                        setReasonModalError('');
+                                      }}
                                     >
                                       {active ? <UserX size={13} /> : <UserCheck size={13} />}
                                       {active
@@ -652,16 +672,15 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
                                         : (lang === 'ta' ? 'செயல்படுத்து' : 'Reactivate')}
                                     </button>
                                   )}
-                                  {canDeleteUsers && (
+                                  {canDeleteUsers && u.can_hard_delete === true && (
                                     <button
                                       type="button"
                                       className="btn btn-xs btn-secondary"
                                       style={{ color: 'var(--danger)' }}
                                       disabled={userActionBusy}
                                       onClick={() => {
-                                        setDeleteTargetUser(u);
-                                        setDeleteUserError(null);
-                                        setDeleteUserConflict(false);
+                                        setReasonModalState({ mode: 'delete', user: u });
+                                        setReasonModalError('');
                                       }}
                                     >
                                       <Trash2 size={13} />
@@ -770,59 +789,43 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
         </div>
       )}
 
-      {deleteTargetUser && (
-        <div className="modal-backdrop" onClick={() => setDeleteTargetUser(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
-            <div className="modal-header">
-              <div>
-                <h2 className="modal-title tamil-text">
-                  {lang === 'ta' ? 'பயனர் கணக்கை நீக்கவா?' : 'Delete Staff Account?'}
-                </h2>
-                <div className="modal-subtitle">{deleteTargetUser.name} ({deleteTargetUser.email})</div>
-              </div>
-              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setDeleteTargetUser(null)}>
-                <X size={16} />
-              </button>
-            </div>
-            <p className="text-sm muted tamil-text" style={{ marginBottom: 14 }}>
-              {lang === 'ta'
-                ? 'கடன், வசூல் அல்லது தணிக்கை வரலாறு இல்லாத கணக்குகள் மட்டுமே நிரந்தரமாக நீக்கப்படும்.'
-                : 'Permanent deletion is only allowed for accounts with zero loan, payment, verification, or audit history.'}
-            </p>
-            {deleteUserError && (
-              <div className="alert alert-danger" style={{ marginBottom: 14 }}>
-                <AlertTriangle size={16} />
-                <span>{deleteUserError}</span>
-              </div>
-            )}
-            <div className="modal-footer">
-              <button type="button" className="btn btn-secondary" onClick={() => setDeleteTargetUser(null)} disabled={userActionBusy}>
-                {lang === 'ta' ? 'ரத்து' : 'Cancel'}
-              </button>
-              {deleteUserConflict ? (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={userActionBusy}
-                  onClick={() => handleToggleUserStatus(deleteTargetUser, false)}
-                >
-                  <UserX size={15} />
-                  {lang === 'ta' ? 'அதற்குப் பதிலாக முடக்கு' : 'Deactivate Instead'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  disabled={userActionBusy}
-                  onClick={handleConfirmDeleteUser}
-                >
-                  <Trash2 size={15} />
-                  {lang === 'ta' ? 'நிரந்தரமாக நீக்கு' : 'Delete Permanently'}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+      {reasonModalState && (
+        <ReasonModal
+          lang={lang}
+          title={
+            reasonModalState.mode === 'delete'
+              ? (lang === 'ta' ? 'பயனர் கணக்கை நீக்கவா?' : 'Delete Staff Account?')
+              : reasonModalState.mode === 'deactivate'
+                ? (lang === 'ta' ? 'பயனர் கணக்கை முடக்கவா?' : 'Deactivate Staff Account?')
+                : (lang === 'ta' ? 'பயனர் கணக்கை செயல்படுத்தவா?' : 'Reactivate Staff Account?')
+          }
+          subtitle={`${reasonModalState.user.name} (${reasonModalState.user.email})`}
+          description={
+            reasonModalState.mode === 'delete'
+              ? (lang === 'ta'
+                  ? 'செயல்பாட்டு வரலாறு இல்லாததால் இந்தக் கணக்கை நிரந்தரமாக நீக்கலாம்.'
+                  : 'This account has zero operational history and will be permanently deleted.')
+              : reasonModalState.mode === 'deactivate'
+                ? (lang === 'ta'
+                    ? 'முடக்கப்பட்ட கணக்கு உள்நுழைய முடியாது, ஆனால் அனைத்து தணிக்கை பதிவுகளும் பாதுகாக்கப்படும்.'
+                    : 'Deactivating blocks login immediately while preserving all loan, payment, and audit history.')
+                : (lang === 'ta'
+                    ? 'இந்தக் கணக்கு மீண்டும் உள்நுழைய அனுமதிக்கப்படும்.'
+                    : 'This will restore sign-in access for this staff member.')
+          }
+          confirmLabel={
+            reasonModalState.mode === 'delete'
+              ? (lang === 'ta' ? 'நிரந்தரமாக நீக்கு' : 'Delete Permanently')
+              : reasonModalState.mode === 'deactivate'
+                ? (lang === 'ta' ? 'கணக்கை முடக்கு' : 'Deactivate Account')
+                : (lang === 'ta' ? 'செயல்படுத்து' : 'Reactivate Account')
+          }
+          confirmTone={reasonModalState.mode === 'reactivate' ? 'btn-primary' : 'btn-danger'}
+          busy={userActionBusy}
+          error={reasonModalError}
+          onClose={() => setReasonModalState(null)}
+          onConfirm={handleConfirmReasonAction}
+        />
       )}
     </div>
   );

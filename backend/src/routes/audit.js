@@ -2,6 +2,7 @@ import express from 'express';
 import { query } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/authz.js';
+import { computeFieldDiffs } from '../utils/audit.js';
 
 const router = express.Router();
 
@@ -9,7 +10,7 @@ router.get('/', authenticateToken, requirePermission('audit', 'view'), async (re
   try {
     const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
     const { rows } = await query(
-      `SELECT al.*, u.name AS actor_name, u.email AS actor_email
+      `SELECT al.*, u.name AS actor_name, u.email AS actor_email, u.role AS actor_role
        FROM audit_logs al
        LEFT JOIN users u ON u.id = al.actor_user_id AND u.organization_id = al.organization_id
        WHERE al.organization_id = $1
@@ -17,7 +18,11 @@ router.get('/', authenticateToken, requirePermission('audit', 'view'), async (re
        LIMIT $2`,
       [req.auth.organizationId, limit]
     );
-    res.json(rows);
+    const enriched = rows.map((row) => ({
+      ...row,
+      changes: row.metadata?.changes || computeFieldDiffs(row.before_state, row.after_state),
+    }));
+    res.json(enriched);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

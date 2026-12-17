@@ -380,9 +380,23 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     assert.equal(freshUserRes.status, 201);
     const freshUserId = freshUserRes.data.user.id;
 
+    // Missing reason -> 400
+    const missingReasonDelUser = await api(`/api/users/${freshUserId}`, {
+      method: 'DELETE',
+      token: org.owner.token,
+    });
+    assert.equal(missingReasonDelUser.status, 400);
+
+    // Zero-activity user has can_hard_delete === true in GET /api/users
+    const usersListBefore = await api('/api/users', { token: org.owner.token });
+    const freshRow = usersListBefore.data.users.find((u) => u.id === freshUserId);
+    assert.equal(freshRow.can_hard_delete, true);
+    assert.equal(freshRow.has_activity, false);
+
     const delFreshUser = await api(`/api/users/${freshUserId}`, {
       method: 'DELETE',
       token: org.owner.token,
+      body: { reason: 'Duplicate test account' },
     });
     assert.equal(delFreshUser.status, 200);
     assert.equal(delFreshUser.data.deleted, true);
@@ -409,16 +423,29 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     });
     assert.equal(agentLogin.status, 200);
 
+    const usersListActive = await api('/api/users', { token: org.owner.token });
+    const activeRow = usersListActive.data.users.find((u) => u.id === activeUserId);
+    assert.equal(activeRow.can_hard_delete, false);
+    assert.equal(activeRow.has_activity, true);
+
     const delActiveUser = await api(`/api/users/${activeUserId}`, {
       method: 'DELETE',
       token: org.owner.token,
+      body: { reason: 'Staff resigned' },
     });
     assert.equal(delActiveUser.status, 409);
+
+    const missingReasonDeact = await api(`/api/users/${activeUserId}/status`, {
+      method: 'PATCH',
+      token: org.owner.token,
+      body: { is_active: false, reason: 'ok' },
+    });
+    assert.equal(missingReasonDeact.status, 400);
 
     const deactivate = await api(`/api/users/${activeUserId}/status`, {
       method: 'PATCH',
       token: org.owner.token,
-      body: { is_active: false },
+      body: { is_active: false, reason: 'Staff resigned from branch' },
     });
     assert.equal(deactivate.status, 200);
     assert.equal(deactivate.data.user.is_active, false);
@@ -441,9 +468,14 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     });
     assert.equal(dummyCust.status, 201);
 
+    const custList1 = await api('/api/customers', { token: org.owner.token });
+    const dummyRow = custList1.data.find((c) => c.id === dummyCust.data.id);
+    assert.equal(dummyRow.can_hard_delete, true);
+
     const delDummyCust = await api(`/api/customers/${dummyCust.data.id}`, {
       method: 'DELETE',
       token: org.owner.token,
+      body: { reason: 'Duplicate test customer' },
     });
     assert.equal(delDummyCust.status, 200);
     assert.equal(delDummyCust.data.deleted, true);
@@ -462,9 +494,15 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     });
     assert.equal(loanRes.status, 201);
 
+    const custList2 = await api('/api/customers', { token: org.owner.token });
+    const loanCustRow = custList2.data.find((c) => c.id === loanCust.data.id);
+    assert.equal(loanCustRow.can_hard_delete, false);
+    assert.equal(loanCustRow.has_activity, true);
+
     const delLoanCust = await api(`/api/customers/${loanCust.data.id}`, {
       method: 'DELETE',
       token: org.owner.token,
+      body: { reason: 'Trying delete with loan' },
     });
     assert.equal(delLoanCust.status, 409);
   });
@@ -601,12 +639,17 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     assert.equal((await api('/api/audit-logs/1', { method: 'PATCH', token: org.owner.token, body: { reason: 'x' } })).status, 405);
     assert.equal((await api(`/api/loans/${loanId}/term-versions/1`, { method: 'PATCH', token: org.owner.token, body: { principal: 1 } })).status, 405);
 
-    // 6. Verify audit_logs recorded before/after diffs
+    // 6. Verify audit_logs recorded structured { before, after } field diffs
     const logsRes = await api('/api/audit-logs', { token: org.owner.token });
     assert.equal(logsRes.status, 200);
     const loanUpdLog = logsRes.data.find((l) => l.action === 'loan.updated' && Number(l.resource_id) === Number(loanId));
     assert.ok(loanUpdLog);
     assert.ok(loanUpdLog.before_state);
     assert.ok(loanUpdLog.after_state);
+    assert.ok(loanUpdLog.changes);
+    const userUpdLog = logsRes.data.find((l) => l.action === 'user.updated' && Number(l.resource_id) === Number(agentUserId));
+    assert.ok(userUpdLog);
+    assert.equal(userUpdLog.changes.name.before, 'Field Agent');
+    assert.equal(userUpdLog.changes.name.after, 'Updated Field Agent');
   });
 });

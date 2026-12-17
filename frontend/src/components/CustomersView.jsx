@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle, Pencil } from 'lucide-react';
+import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle, Pencil, UserX, UserCheck } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Skeleton, EmptyState, ProgressBar, Money } from './ui';
+import ReasonModal from './ReasonModal';
 
 export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   const { can, user } = useWorkspace();
@@ -12,7 +13,7 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState(null);
-  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [reasonAction, setReasonAction] = useState(null); // { mode: 'delete' | 'deactivate' | 'reactivate', customer }
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
@@ -112,14 +113,28 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
     }
   }
 
-  async function handleConfirmDelete() {
-    if (!deleteTarget) return;
+  async function handleConfirmReasonAction(reason) {
+    if (!reasonAction) return;
     setDeleting(true);
     setDeleteError('');
     try {
-      await apiFetch(`/customers/${deleteTarget.id}`, { method: 'DELETE' });
-      if (detail?.customer?.id === deleteTarget.id) setDetail(null);
-      setDeleteTarget(null);
+      const { mode, customer } = reasonAction;
+      if (mode === 'delete') {
+        await apiFetch(`/customers/${customer.id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ reason }),
+        });
+        if (detail?.customer?.id === customer.id) setDetail(null);
+      } else {
+        await apiFetch(`/customers/${customer.id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: mode === 'reactivate', reason }),
+        });
+        if (detail?.customer?.id === customer.id) {
+          await openDetail(customer.id);
+        }
+      }
+      setReasonAction(null);
       await loadCustomers();
     } catch (err) {
       setDeleteError(err.message);
@@ -304,18 +319,42 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
                     {lang === 'ta' ? 'திருத்து' : 'Edit'}
                   </button>
                 )}
-                {canDeleteCustomer && (
+                {canDeleteCustomer && detail.customer.can_hard_delete === true && (
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
                     style={{ color: 'var(--danger)' }}
                     onClick={() => {
-                      setDeleteTarget(detail.customer);
+                      setReasonAction({ mode: 'delete', customer: detail.customer });
                       setDeleteError('');
                     }}
                   >
                     <Trash2 size={14} />
                     {lang === 'ta' ? 'நீக்கு' : 'Delete'}
+                  </button>
+                )}
+                {canDeleteCustomer && detail.customer.can_hard_delete === false && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    title={
+                      lang === 'ta'
+                        ? 'கடன்/வசூல் வரலாறு உள்ளதால் முடக்க மட்டுமே முடியும்'
+                        : 'Has loan/payment history — deactivate instead of deleting'
+                    }
+                    onClick={() => {
+                      const active = detail.customer.is_active !== false;
+                      setReasonAction({
+                        mode: active ? 'deactivate' : 'reactivate',
+                        customer: detail.customer,
+                      });
+                      setDeleteError('');
+                    }}
+                  >
+                    {detail.customer.is_active !== false ? <UserX size={14} /> : <UserCheck size={14} />}
+                    {detail.customer.is_active !== false
+                      ? (lang === 'ta' ? 'முடக்கு' : 'Deactivate')
+                      : (lang === 'ta' ? 'செயல்படுத்து' : 'Reactivate')}
                   </button>
                 )}
                 <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setDetail(null)}><X size={16} /></button>
@@ -468,43 +507,44 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
         </div>
       )}
 
-      {/* Delete Customer Confirmation Modal */}
-      {deleteTarget && (
-        <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
-            <div className="modal-header">
-              <div>
-                <h2 className="modal-title tamil-text">
-                  {lang === 'ta' ? 'வாடிக்கையாளரை நீக்கவா?' : 'Delete Customer?'}
-                </h2>
-                <div className="modal-subtitle">{deleteTarget.full_name} ({deleteTarget.customer_code})</div>
-              </div>
-              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setDeleteTarget(null)}>
-                <X size={16} />
-              </button>
-            </div>
-            <p className="text-sm muted tamil-text" style={{ marginBottom: 14 }}>
-              {lang === 'ta'
-                ? 'கடன்கள் மற்றும் வசூல் வரலாறு இல்லாத வாடிக்கையாளர்கள் மட்டுமே நிரந்தரமாக நீக்கப்படுவார்கள்.'
-                : 'Only customers with zero loan and payment history can be permanently deleted.'}
-            </p>
-            {deleteError && (
-              <div className="alert alert-danger" style={{ marginBottom: 14 }}>
-                <AlertTriangle size={16} />
-                <span>{deleteError}</span>
-              </div>
-            )}
-            <div className="modal-footer">
-              <button type="button" className="btn btn-secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>
-                {lang === 'ta' ? 'ரத்து' : 'Cancel'}
-              </button>
-              <button type="button" className="btn btn-danger" onClick={handleConfirmDelete} disabled={deleting}>
-                <Trash2 size={15} />
-                {deleting ? (lang === 'ta' ? 'நீக்குகிறது...' : 'Deleting...') : (lang === 'ta' ? 'நிரந்தரமாக நீக்கு' : 'Delete Customer')}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Mandatory Reason Modal for Customer Delete / Deactivate */}
+      {reasonAction && (
+        <ReasonModal
+          lang={lang}
+          title={
+            reasonAction.mode === 'delete'
+              ? (lang === 'ta' ? 'வாடிக்கையாளரை நீக்கவா?' : 'Delete Customer?')
+              : reasonAction.mode === 'deactivate'
+                ? (lang === 'ta' ? 'வாடிக்கையாளரை முடக்கவா?' : 'Deactivate Customer?')
+                : (lang === 'ta' ? 'வாடிக்கையாளரை செயல்படுத்தவா?' : 'Reactivate Customer?')
+          }
+          subtitle={`${reasonAction.customer.full_name} (${reasonAction.customer.customer_code})`}
+          description={
+            reasonAction.mode === 'delete'
+              ? (lang === 'ta'
+                  ? 'கடன் மற்றும் வசூல் வரலாறு இல்லாததால் இந்த வாடிக்கையாளரை நிரந்தரமாக நீக்கலாம்.'
+                  : 'This customer has zero loan/payment history and will be permanently deleted.')
+              : reasonAction.mode === 'deactivate'
+                ? (lang === 'ta'
+                    ? 'வாடிக்கையாளர் முடக்கப்படுவார், ஆனால் அனைத்து கடன் & வசூல் வரலாறும் பாதுகாக்கப்படும்.'
+                    : 'Customer will be marked inactive while preserving all loan and payment history.')
+                : (lang === 'ta'
+                    ? 'இந்த வாடிக்கையாளர் மீண்டும் செயல்படுத்தப்படுவார்.'
+                    : 'This will restore active status for this customer.')
+          }
+          confirmLabel={
+            reasonAction.mode === 'delete'
+              ? (lang === 'ta' ? 'நிரந்தரமாக நீக்கு' : 'Delete Customer')
+              : reasonAction.mode === 'deactivate'
+                ? (lang === 'ta' ? 'முடக்கு' : 'Deactivate Customer')
+                : (lang === 'ta' ? 'செயல்படுத்து' : 'Reactivate Customer')
+          }
+          confirmTone={reasonAction.mode === 'reactivate' ? 'btn-primary' : 'btn-danger'}
+          busy={deleting}
+          error={deleteError}
+          onClose={() => setReasonAction(null)}
+          onConfirm={handleConfirmReasonAction}
+        />
       )}
     </div>
   );

@@ -1,9 +1,37 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Shield, Search, RefreshCw, AlertTriangle, Inbox } from 'lucide-react';
+import { Search, RefreshCw, AlertTriangle, Inbox, ArrowRight } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { Pagination, EmptyState, Skeleton } from './ui';
 
 const PAGE_SIZE = 15;
+
+function getActionMeta(action = '', lang = 'en') {
+  const a = action.toLowerCase();
+  if (a.includes('deleted')) {
+    return { label: lang === 'ta' ? 'நீக்கப்பட்டது' : 'Deleted', cls: 'badge-overdue', raw: action };
+  }
+  if (a.includes('deactivated') || a.includes('rejected')) {
+    return { label: lang === 'ta' ? 'முடக்கப்பட்டது' : 'Deactivated', cls: 'badge-overdue', raw: action };
+  }
+  if (a.includes('reactivated') || a.includes('approved')) {
+    return { label: a.includes('approved') ? (lang === 'ta' ? 'ஒப்புதல்' : 'Approved') : (lang === 'ta' ? 'செயல்படுத்தப்பட்டது' : 'Reactivated'), cls: 'badge-active', raw: action };
+  }
+  if (a.includes('updated') || a.includes('stage')) {
+    return { label: lang === 'ta' ? 'திருத்தப்பட்டது' : 'Edited', cls: 'badge-pending', raw: action };
+  }
+  if (a.includes('created') || a.includes('provisioned') || a.includes('recorded')) {
+    return { label: lang === 'ta' ? 'உருவாக்கப்பட்டது' : 'Created', cls: 'badge-info', raw: action };
+  }
+  return { label: action, cls: 'badge-info', raw: action };
+}
+
+function formatDiffVal(v) {
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  if (typeof v === 'object') return JSON.stringify(v);
+  const str = String(v);
+  return str.length > 36 ? str.slice(0, 33) + '…' : str;
+}
 
 export default function AuditLogsView({ lang = 'en' }) {
   const [logs, setLogs] = useState([]);
@@ -39,7 +67,12 @@ export default function AuditLogsView({ lang = 'en' }) {
     const q = actionFilter.trim().toLowerCase();
     return logs.filter((l) => {
       if (resourceFilter !== 'all' && l.resource_type !== resourceFilter) return false;
-      if (q && !`${l.action} ${l.actor_name || ''} ${l.actor_email || ''} ${l.reason || ''}`.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !`${l.action} ${l.actor_name || ''} ${l.actor_email || ''} ${l.actor_role || ''} ${l.reason || ''} ${l.resource_type || ''}`
+          .toLowerCase()
+          .includes(q)
+      ) {
         return false;
       }
       return true;
@@ -51,14 +84,13 @@ export default function AuditLogsView({ lang = 'en' }) {
 
   return (
     <div className="stack stack-gap-4">
-      {/* Filters */}
       <div className="card card-flush">
         <div className="table-toolbar">
           <div className="search-input-wrap grow" style={{ maxWidth: 360 }}>
             <Search size={15} />
             <input
               className="input"
-              placeholder={lang === 'ta' ? 'செயல் அல்லது பயனர் தேடு...' : 'Filter by action, actor, or reason...'}
+              placeholder={lang === 'ta' ? 'செயல், பயனர் அல்லது காரணம் தேடு...' : 'Filter by action, actor, role, or reason...'}
               value={actionFilter}
               onChange={(e) => {
                 setActionFilter(e.target.value);
@@ -111,40 +143,77 @@ export default function AuditLogsView({ lang = 'en' }) {
               <thead>
                 <tr>
                   <th>{lang === 'ta' ? 'நேரம்' : 'Timestamp'}</th>
-                  <th>{lang === 'ta' ? 'பயனர்' : 'Actor'}</th>
+                  <th>{lang === 'ta' ? 'பயனர்' : 'Who'}</th>
                   <th>{lang === 'ta' ? 'செயல்' : 'Action'}</th>
-                  <th>{lang === 'ta' ? 'வளம்' : 'Resource'}</th>
+                  <th>{lang === 'ta' ? 'இலக்கு' : 'Target'}</th>
+                  <th>{lang === 'ta' ? 'மாற்றங்கள்' : 'What Changed'}</th>
                   <th>{lang === 'ta' ? 'காரணம்' : 'Reason'}</th>
-                  <th>IP</th>
                 </tr>
               </thead>
               <tbody>
-                {paged.map((log) => (
-                  <tr key={log.id}>
-                    <td className="nowrap text-sm tabular" style={{ color: 'var(--text-secondary)' }}>
-                      {new Date(log.created_at).toLocaleString()}
-                    </td>
-                    <td>
-                      <div className="font-medium text-md">{log.actor_name || 'System'}</div>
-                      {log.actor_email && (
-                        <div className="cell-sub">{log.actor_email}</div>
-                      )}
-                    </td>
-                    <td>
-                      <span className="badge badge-info mono" style={{ fontSize: 11 }}>
-                        {log.action}
-                      </span>
-                    </td>
-                    <td className="text-sm">
-                      {log.resource_type}
-                      {log.resource_id ? ` #${log.resource_id}` : ''}
-                    </td>
-                    <td className="text-sm muted" style={{ maxWidth: 260 }}>
-                      {log.reason || '—'}
-                    </td>
-                    <td className="text-xs mono muted">{log.ip_address || '—'}</td>
-                  </tr>
-                ))}
+                {paged.map((log) => {
+                  const meta = getActionMeta(log.action, lang);
+                  const changeEntries = log.changes && typeof log.changes === 'object' ? Object.entries(log.changes) : [];
+                  return (
+                    <tr key={log.id}>
+                      <td className="nowrap text-sm tabular" style={{ color: 'var(--text-secondary)' }}>
+                        {new Date(log.created_at).toLocaleString()}
+                      </td>
+                      <td>
+                        <div className="row row-gap-2" style={{ flexWrap: 'wrap' }}>
+                          <span className="font-medium text-md">{log.actor_name || 'System'}</span>
+                          {log.actor_role && (
+                            <span className="pill-meta" style={{ fontSize: 10 }}>{log.actor_role}</span>
+                          )}
+                        </div>
+                        {log.actor_email && <div className="cell-sub">{log.actor_email}</div>}
+                      </td>
+                      <td>
+                        <span className={`badge badge-dot ${meta.cls}`} title={meta.raw}>
+                          {meta.label}
+                        </span>
+                        <div className="cell-sub mono" style={{ fontSize: 10, marginTop: 2 }}>{log.action}</div>
+                      </td>
+                      <td className="text-sm nowrap">
+                        <span className="chip">
+                          {log.resource_type}
+                          {log.resource_id ? ` #${log.resource_id}` : ''}
+                        </span>
+                      </td>
+                      <td style={{ minWidth: 200, maxWidth: 320 }}>
+                        {changeEntries.length === 0 ? (
+                          <span className="muted text-xs">—</span>
+                        ) : (
+                          <div className="row row-wrap" style={{ gap: 4 }}>
+                            {changeEntries.map(([field, diff]) => (
+                              <span key={field} className="chip" style={{ fontSize: 11, padding: '2px 8px' }}>
+                                <strong>{field}:</strong>{' '}
+                                {diff?.changed ? (
+                                  <span>{lang === 'ta' ? 'மாற்றப்பட்டது' : 'Changed'}</span>
+                                ) : (
+                                  <>
+                                    <span className="muted">{formatDiffVal(diff?.before)}</span>
+                                    <ArrowRight size={10} />
+                                    <span>{formatDiffVal(diff?.after)}</span>
+                                  </>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="text-sm" style={{ maxWidth: 240 }}>
+                        {log.reason ? (
+                          <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                            {log.reason}
+                          </span>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
