@@ -257,6 +257,20 @@ export default function AuthScreen({ onAuthenticated, onCustomerAuthenticated, l
                 ? 'அணுகல் வேண்டுமா? உங்கள் நிர்வாகியைத் தொடர்பு கொள்ளவும்.'
                 : 'Need access? Contact your administrator.')}
         </p>
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border-inner)',
+            textAlign: 'center',
+            fontSize: 11,
+            color: 'var(--text-muted)',
+          }}
+        >
+          {lang === 'ta'
+            ? 'Atriowings Technologies வழங்கும் சேவை'
+            : 'Powered by Atriowings Technologies'}
+        </div>
       </div>
     </div>
   );

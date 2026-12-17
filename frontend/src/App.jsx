@@ -58,13 +58,24 @@ const NAV_ICON_MAP = {
 };
 
 const ROLE_NAV_ALLOWLIST = {
-  super_admin: ['organizations', 'audit', 'settings'],
+  super_admin: ['platform_dashboard', 'organizations', 'audit', 'settings'],
   business_owner: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
   branch_manager: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches'],
   loan_officer: ['dashboard', 'customers', 'loans', 'calculator'],
   collection_agent: ['dashboard', 'customers', 'loans', 'payments', 'communications'],
   auditor: ['dashboard', 'customers', 'loans', 'payments', 'reports', 'audit'],
 };
+
+function getRoleNavLabel(itemId, role, lang, tNav, fallbackLabel) {
+  if (role === 'branch_manager' && itemId === 'branches') {
+    return lang === 'ta' ? 'கிளை குழு' : 'Branch Team';
+  }
+  if (role === 'collection_agent') {
+    if (itemId === 'customers') return lang === 'ta' ? 'என் வாடிக்கையாளர்கள்' : 'My Customers';
+    if (itemId === 'loans') return lang === 'ta' ? 'என் கடன்கள்' : 'My Loans';
+  }
+  return tNav[itemId] || fallbackLabel;
+}
 
 function getEffectiveRole(user) {
   if (!user) return '';
@@ -157,6 +168,12 @@ export default function App() {
     if (effectiveRole === 'super_admin') {
       return [
         {
+          id: 'platform_dashboard',
+          label: lang === 'ta' ? 'தள முகப்பு' : 'Platform Dashboard',
+          icon: LayoutDashboard,
+          badge: null,
+        },
+        {
           id: 'organizations',
           label: lang === 'ta' ? 'நிறுவனங்கள்' : 'Organizations',
           icon: Building2,
@@ -182,7 +199,7 @@ export default function App() {
       .filter((item) => allowed.has(item.id))
       .map((item) => ({
         id: item.id,
-        label: t.nav[item.id] || item.label,
+        label: getRoleNavLabel(item.id, effectiveRole, lang, t.nav, item.label),
         icon: NAV_ICON_MAP[item.id] || LayoutDashboard,
         badge: item.id === 'loans' && overdueCount > 0 ? overdueCount : null,
       }));
@@ -196,7 +213,7 @@ export default function App() {
   }, [user?.id, effectiveRole]);
 
   const groupedNav = useMemo(() => {
-    if (effectiveRole === 'super_admin') {
+    if (effectiveRole === 'super_admin' || effectiveRole === 'auditor') {
       return { core: navItems, ops: [] };
     }
     const coreIds = new Set(['dashboard', 'customers', 'loans', 'payments', 'communications', 'calculator']);
@@ -208,9 +225,9 @@ export default function App() {
   // Route Guard: if activeTab is not permitted for the role, redirect to default landing tab
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((n) => n.id === activeTab)) {
-      setActiveTab(navItems[0].id);
+      setActiveTab(effectiveRole === 'super_admin' ? 'organizations' : navItems[0].id);
     }
-  }, [navItems, activeTab]);
+  }, [navItems, activeTab, effectiveRole]);
 
   function triggerRefresh() {
     setRefreshKey((k) => k + 1);
@@ -341,16 +358,31 @@ export default function App() {
         <div className="sidebar-brand">
           <div className="brand-mark">FP</div>
           <div className="brand-text">
-            <div className="brand-name">FinancePro</div>
-            <div className="brand-sub tamil-text">{organization?.name || t.brandSub}</div>
+            <div className="row row-gap-2" style={{ alignItems: 'center' }}>
+              <div className="brand-name">FinancePro</div>
+              {effectiveRole === 'auditor' && (
+                <span className="pill-meta" style={{ fontSize: 9, padding: '1px 6px' }}>
+                  {lang === 'ta' ? 'படிக்க மட்டும்' : 'Read-Only'}
+                </span>
+              )}
+            </div>
+            <div className="brand-sub tamil-text">
+              {effectiveRole === 'super_admin'
+                ? 'Platform Console • Atriowings Technologies'
+                : (organization?.name || t.brandSub)}
+            </div>
           </div>
         </div>
 
         <nav className="sidebar-nav" aria-label="Primary">
           <div className="nav-group-label">
-            {operatingMode === 'solo'
-              ? lang === 'ta' ? 'கடன் செயல்பாடு' : 'Lending'
-              : lang === 'ta' ? 'செயல்பாடுகள்' : 'Operations'}
+            {effectiveRole === 'super_admin'
+              ? (lang === 'ta' ? 'தளம்' : 'Platform')
+              : effectiveRole === 'auditor'
+                ? (lang === 'ta' ? 'தணிக்கை பார்வை' : 'Audit View')
+                : operatingMode === 'solo'
+                  ? (lang === 'ta' ? 'கடன் செயல்பாடு' : 'Lending')
+                  : (lang === 'ta' ? 'செயல்பாடுகள்' : 'Operations')}
           </div>
           {groupedNav.core.map((item) => {
             const Icon = item.icon;
@@ -410,19 +442,36 @@ export default function App() {
               <Database size={13} />
               <span>{dbEngine.includes('pg-mem') ? 'PostgreSQL (Mem)' : 'PostgreSQL'}</span>
             </span>
-            <span className="pill-meta pill-meta-primary" style={{ textTransform: 'uppercase', fontSize: 10 }}>
-              {operatingMode}
-            </span>
+            {effectiveRole !== 'super_admin' && (
+              <span className="pill-meta pill-meta-primary" style={{ textTransform: 'uppercase', fontSize: 10 }}>
+                {operatingMode}
+              </span>
+            )}
           </div>
-          <div className="sidebar-user-name">{user.name}</div>
-          <div className="sidebar-user-meta">
-            {operatingMode !== 'solo' && user.branch_name ? `${user.branch_name} • ` : ''}
-            {user.role}
-          </div>
+          {effectiveRole === 'super_admin' ? (
+            <>
+              <div className="sidebar-user-name">Platform Super Admin</div>
+              <div className="sidebar-user-meta">Atriowings Technologies</div>
+            </>
+          ) : (
+            <>
+              <div className="sidebar-user-name">{user.name}</div>
+              <div className="sidebar-user-meta">
+                {effectiveRole === 'business_owner'
+                  ? `${user.name} • Business Owner`
+                  : effectiveRole === 'auditor'
+                    ? `${user.name} • Internal Auditor`
+                    : `${user.name}${user.branch_name ? ` • ${user.branch_name}` : ''}`}
+              </div>
+            </>
+          )}
           <button className="btn btn-sm btn-secondary btn-block" onClick={handleSignOut}>
             <LogOut size={14} />
             {t.actions.signOut}
           </button>
+          <div style={{ fontSize: 10, color: 'var(--text-muted)', textAlign: 'center', marginTop: 2 }}>
+            Powered by Atriowings Technologies
+          </div>
         </div>
       </aside>
 
@@ -677,7 +726,7 @@ export default function App() {
               <ReportsView lang={lang} />
             </RequirePermission>
           )}
-          {activeTab === 'organizations' && effectiveRole === 'super_admin' && (
+          {(activeTab === 'organizations' || activeTab === 'platform_dashboard') && effectiveRole === 'super_admin' && (
             <WorkspaceSettingsView lang={lang} section="organizations" />
           )}
           {activeTab === 'branches' && (
