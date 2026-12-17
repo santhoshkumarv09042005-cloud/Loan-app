@@ -887,6 +887,38 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     const superToken = signToken({ ...superUser, role: 'super_admin' });
     const org2Headers = { 'X-Organization-Id': String(org2.orgId) };
 
+    // 0a. Super admin sending X-Organization-Id WITHOUT an active support session gets 403
+    const noSessionRes = await api('/api/customers', { token: superToken, headers: org2Headers });
+    assert.equal(noSessionRes.status, 403);
+
+    // 0b. Starting a read_only support session allows GET (200) but blocks POST/PATCH (403)
+    const roSession = await api(`/api/organizations/${org2.orgId}/support-access`, {
+      method: 'POST',
+      token: superToken,
+      body: { reason: 'Read-only audit check for loan limits', duration_minutes: 15, scope: 'read_only' },
+    });
+    assert.equal(roSession.status, 201);
+    assert.equal(roSession.data.scope, 'read_only');
+
+    const roGet = await api('/api/customers', { token: superToken, headers: org2Headers });
+    assert.equal(roGet.status, 200);
+    const roPost = await api('/api/customers', {
+      method: 'POST',
+      token: superToken,
+      headers: org2Headers,
+      body: { full_name: 'Blocked RO Borrower', phone: '9876540099' },
+    });
+    assert.equal(roPost.status, 403);
+
+    // 0c. Start a full_support session -> allows mutations and logs SUPPORT_ACCESS_STARTED
+    const fullSession = await api(`/api/organizations/${org2.orgId}/support-access`, {
+      method: 'POST',
+      token: superToken,
+      body: { reason: 'Investigating loan approval limit issue', duration_minutes: 30, scope: 'full_support' },
+    });
+    assert.equal(fullSession.status, 201);
+    assert.equal(fullSession.data.scope, 'full_support');
+
     // 1. Super admin acting inside org2 can create customer, create/approve loan, add staff, and update workspace settings
     const custRes = await api('/api/customers', {
       method: 'POST',
@@ -938,12 +970,35 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     assert.equal(wsUpd.status, 200);
     assert.equal(wsUpd.data.organization.id, org2.orgId);
 
-    // Audit log in org2 records actor_role: 'super_admin'
+    // Audit log in org2 records SUPPORT_ACCESS_STARTED and actor_role: 'super_admin'
     const org2Logs = await api('/api/audit-logs', { token: superToken, headers: org2Headers });
     assert.equal(org2Logs.status, 200);
+    const startLog = org2Logs.data.find((l) => l.action === 'SUPPORT_ACCESS_STARTED');
+    assert.ok(startLog);
     const custLog = org2Logs.data.find((l) => l.action === 'customer.created' && Number(l.resource_id) === custRes.data.id);
     assert.ok(custLog);
     assert.equal(custLog.actor_role, 'super_admin');
+
+    // 1b. Revoking the session immediately blocks further access (403) and logs SUPPORT_ACCESS_REVOKED
+    const revokeRes = await api(`/api/organizations/${org2.orgId}/support-access/revoke`, {
+      method: 'POST',
+      token: org2.owner.token,
+      body: { reason: 'Support investigation completed' },
+    });
+    assert.equal(revokeRes.status, 200);
+    assert.equal(revokeRes.data.revoked, true);
+
+    const afterRevoke = await api('/api/customers', { token: superToken, headers: org2Headers });
+    assert.equal(afterRevoke.status, 403);
+
+    // 1c. Expired session also blocks access (403)
+    await pool.query(
+      `INSERT INTO support_access_sessions (super_admin_id, organization_id, reason, scope, expires_at)
+       VALUES ($1, $2, 'Expired test session', 'full_support', $3)`,
+      [superUser.id, org2.orgId, new Date(Date.now() - 60000)]
+    );
+    const afterExpire = await api('/api/customers', { token: superToken, headers: org2Headers });
+    assert.equal(afterExpire.status, 403);
 
     // 2. Business owner from org1 sending X-Organization-Id: org2 is strictly ignored and isolated to org1
     const owner1ReadOrg2Cust = await api(`/api/customers/${custRes.data.id}`, {

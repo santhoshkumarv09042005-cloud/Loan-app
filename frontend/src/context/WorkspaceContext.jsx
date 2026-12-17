@@ -8,6 +8,7 @@ const WorkspaceContext = createContext(null);
 export function WorkspaceProvider({ children }) {
   const [workspace, setWorkspace] = useState(null);
   const [activeManagedOrg, setActiveManagedOrgState] = useState(() => getActiveManagedOrg());
+  const [supportNotice, setSupportNotice] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [forbidden, setForbidden] = useState(false);
@@ -60,18 +61,55 @@ export function WorkspaceProvider({ children }) {
   }, []);
 
   const enterManagedOrg = useCallback(
-    async (org) => {
-      setActiveManagedOrg(org);
+    async (org, { reason, scope = 'read_only', duration_minutes = 30 } = {}) => {
+      const session = await apiFetch(`/organizations/${org.id}/support-access`, {
+        method: 'POST',
+        body: JSON.stringify({ reason, scope, duration_minutes }),
+      });
+      setSupportNotice('');
+      setActiveManagedOrg({
+        ...org,
+        session_id: session.session_id,
+        scope: session.scope,
+        expires_at: session.expires_at,
+        reason: session.reason,
+      });
       setActiveManagedOrgState(getActiveManagedOrg());
       return refreshWorkspace();
     },
     [refreshWorkspace]
   );
 
-  const exitManagedOrg = useCallback(async () => {
-    setActiveManagedOrg(null);
-    setActiveManagedOrgState(null);
-    return refreshWorkspace();
+  const exitManagedOrg = useCallback(
+    async (noticeMsg = '') => {
+      const current = getActiveManagedOrg();
+      if (current?.id) {
+        try {
+          await apiFetch(`/organizations/${current.id}/support-access/revoke`, {
+            method: 'POST',
+            body: JSON.stringify({ reason: noticeMsg || 'Super Admin exited support session' }),
+          });
+        } catch {
+          // Ignore if already expired or revoked
+        }
+      }
+      setActiveManagedOrg(null);
+      setActiveManagedOrgState(null);
+      if (noticeMsg) setSupportNotice(noticeMsg);
+      return refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  useEffect(() => {
+    function onSupportExpired(e) {
+      setActiveManagedOrg(null);
+      setActiveManagedOrgState(null);
+      setSupportNotice(e?.detail?.error || 'Support access session expired or was revoked.');
+      refreshWorkspace();
+    }
+    window.addEventListener('fp:support-access-expired', onSupportExpired);
+    return () => window.removeEventListener('fp:support-access-expired', onSupportExpired);
   }, [refreshWorkspace]);
 
   const permissionSet = useMemo(
@@ -117,12 +155,14 @@ export function WorkspaceProvider({ children }) {
       can,
       isModuleEnabled,
       activeManagedOrg,
+      supportNotice,
+      clearSupportNotice: () => setSupportNotice(''),
       enterManagedOrg,
       exitManagedOrg,
       refreshWorkspace,
       clearWorkspace,
     }),
-    [workspace, loading, error, forbidden, can, isModuleEnabled, refreshWorkspace, clearWorkspace]
+    [workspace, loading, error, forbidden, supportNotice, activeManagedOrg, can, isModuleEnabled, enterManagedOrg, exitManagedOrg, refreshWorkspace, clearWorkspace]
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

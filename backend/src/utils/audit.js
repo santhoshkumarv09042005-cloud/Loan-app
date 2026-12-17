@@ -88,12 +88,14 @@ export async function writeAuditLog(clientOrPool, entry) {
     (req?.auth?.isSuperAdmin || ['platform_super_admin', 'super_admin'].includes(req?.auth?.user?.role)
       ? 'super_admin'
       : req?.auth?.roleSlug || req?.auth?.user?.role || null);
+  const supportSessionId = entry.supportSessionId || req?.auth?.supportSessionId || null;
   const resolvedMetadata =
-    metadata || resolvedChanges || actorRole
+    metadata || resolvedChanges || actorRole || supportSessionId
       ? {
           ...(metadata || {}),
           ...(resolvedChanges ? { changes: resolvedChanges } : {}),
           ...(actorRole ? { actor_role: actorRole } : {}),
+          ...(supportSessionId ? { support_session_id: supportSessionId } : {}),
         }
       : null;
 

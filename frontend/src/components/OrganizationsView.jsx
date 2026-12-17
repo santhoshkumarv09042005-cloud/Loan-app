@@ -101,6 +101,38 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
   const [reasonModalState, setReasonModalState] = useState(null);
   const [reasonError, setReasonError] = useState('');
 
+  // Support Access Modal
+  const [supportTargetOrg, setSupportTargetOrg] = useState(null);
+  const [supportForm, setSupportForm] = useState({ reason: '', scope: 'read_only', duration_minutes: 30 });
+  const [supportBusy, setSupportBusy] = useState(false);
+  const [supportError, setSupportError] = useState('');
+
+  function openSupportAccessModal(org) {
+    setSupportTargetOrg(org);
+    setSupportForm({ reason: '', scope: 'read_only', duration_minutes: 30 });
+    setSupportError('');
+  }
+
+  async function handleStartSupportAccess(e) {
+    e.preventDefault();
+    if (!supportTargetOrg) return;
+    if ((supportForm.reason || '').trim().length < 5) {
+      setSupportError(lang === 'ta' ? 'குறைந்தது 5 எழுத்துகள் கொண்ட காரணம் தேவை.' : 'Please provide a reason (at least 5 characters).');
+      return;
+    }
+    setSupportBusy(true);
+    setSupportError('');
+    try {
+      await enterManagedOrg(supportTargetOrg, supportForm);
+      setSupportTargetOrg(null);
+      onEnterWorkspace?.();
+    } catch (err) {
+      setSupportError(err.message);
+    } finally {
+      setSupportBusy(false);
+    }
+  }
+
   async function loadOrganizations() {
     setLoading(true);
     setError('');
@@ -446,10 +478,7 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
                           <button
                             type="button"
                             className="btn btn-xs btn-primary"
-                            onClick={async () => {
-                              await enterManagedOrg(org);
-                              onEnterWorkspace?.();
-                            }}
+                            onClick={() => openSupportAccessModal(org)}
                           >
                             <ArrowRightCircle size={13} />
                             {lang === 'ta' ? 'பணியிடத்தை நிர்வகி' : 'Manage Workspace'}
@@ -511,11 +540,10 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        onClick={async () => {
+                        onClick={() => {
                           const target = detailData.organization;
                           setDetailData(null);
-                          await enterManagedOrg(target);
-                          onEnterWorkspace?.();
+                          openSupportAccessModal(target);
                         }}
                       >
                         <ArrowRightCircle size={14} />
@@ -1007,6 +1035,81 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
           onClose={() => setReasonModalState(null)}
           onConfirm={handleConfirmStaffStatus}
         />
+      )}
+
+      {supportTargetOrg && (
+        <div className="modal-backdrop" onClick={() => !supportBusy && setSupportTargetOrg(null)}>
+          <div className="modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title">
+                  {lang === 'ta' ? 'ஆதரவு அணுகலைத் தொடங்கு' : 'Start Support Access'}
+                </h2>
+                <div className="modal-subtitle">{supportTargetOrg.name}</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => !supportBusy && setSupportTargetOrg(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleStartSupportAccess}>
+              <div className="modal-body stack stack-gap-3">
+                {supportError && (
+                  <div className="alert alert-danger">
+                    <AlertTriangle size={16} />
+                    <span>{supportError}</span>
+                  </div>
+                )}
+                <div className="form-group">
+                  <label className="form-label">{lang === 'ta' ? 'அணுகலுக்கான காரணம் *' : 'Reason for Access *'}</label>
+                  <textarea
+                    className="input"
+                    rows={3}
+                    placeholder={lang === 'ta' ? 'எ.கா., கடன் ஒப்புதல் வரம்பு சிக்கலை ஆய்வு செய்தல்' : 'e.g., Investigating loan approval limit issue'}
+                    value={supportForm.reason}
+                    onChange={(e) => setSupportForm((f) => ({ ...f, reason: e.target.value }))}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">{lang === 'ta' ? 'அணுகல் வரம்பு' : 'Access Scope'}</label>
+                  <select
+                    className="select"
+                    value={supportForm.scope}
+                    onChange={(e) => setSupportForm((f) => ({ ...f, scope: e.target.value }))}
+                  >
+                    <option value="read_only">{lang === 'ta' ? 'படிக்க மட்டும் (Read-Only Inspection)' : 'Read-Only Inspection'}</option>
+                    <option value="full_support">{lang === 'ta' ? 'முழு ஆதரவு (Full Support Access)' : 'Full Support Access (Edit Enabled)'}</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">{lang === 'ta' ? 'கால அளவு' : 'Duration'}</label>
+                  <select
+                    className="select"
+                    value={supportForm.duration_minutes}
+                    onChange={(e) => setSupportForm((f) => ({ ...f, duration_minutes: Number(e.target.value) }))}
+                  >
+                    <option value={15}>15 mins</option>
+                    <option value={30}>30 mins</option>
+                    <option value={60}>60 mins</option>
+                  </select>
+                </div>
+                <div className="text-xs muted">
+                  {lang === 'ta'
+                    ? 'இந்த அமர்வு தணிக்கை பதிவுகளில் பதிவு செய்யப்படும் மற்றும் வணிக உரிமையாளரால் ரத்து செய்யப்படலாம்.'
+                    : 'This session is logged in audit logs and can be revoked at any time by the Business Owner.'}
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" disabled={supportBusy} onClick={() => setSupportTargetOrg(null)}>
+                  {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={supportBusy}>
+                  {supportBusy ? (lang === 'ta' ? 'தொடங்குகிறது...' : 'Starting...') : (lang === 'ta' ? 'அணுகலைத் தொடங்கு' : 'Start Support Session')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Search, RefreshCw, AlertTriangle, Inbox, ArrowRight } from 'lucide-react';
+import { Search, RefreshCw, AlertTriangle, Inbox, ArrowRight, Shield } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import { useWorkspace } from '../context/WorkspaceContext';
 import { Pagination, EmptyState, Skeleton } from './ui';
 
 const PAGE_SIZE = 15;
@@ -34,12 +35,19 @@ function formatDiffVal(v) {
 }
 
 export default function AuditLogsView({ lang = 'en' }) {
+  const { user, organization } = useWorkspace();
   const [logs, setLogs] = useState([]);
+  const [supportSessions, setSupportSessions] = useState([]);
+  const [revokingSession, setRevokingSession] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [actionFilter, setActionFilter] = useState('');
   const [resourceFilter, setResourceFilter] = useState('all');
   const [page, setPage] = useState(1);
+
+  const canManageSupportSessions =
+    Boolean(organization?.id) &&
+    (user?.role === 'business_owner' || (user?.is_super_admin && user?.acting_as_org));
 
   async function fetchLogs() {
     setLoading(true);
@@ -47,6 +55,14 @@ export default function AuditLogsView({ lang = 'en' }) {
     try {
       const data = await apiFetch('/audit-logs?limit=200');
       setLogs(Array.isArray(data) ? data : []);
+      if (canManageSupportSessions) {
+        try {
+          const sessRes = await apiFetch(`/organizations/${organization.id}/support-access`);
+          setSupportSessions(sessRes.sessions || []);
+        } catch {
+          setSupportSessions([]);
+        }
+      }
     } catch (err) {
       setError(err.status === 403 ? 'Access denied: missing audit:view permission' : err.message);
     } finally {
@@ -54,9 +70,23 @@ export default function AuditLogsView({ lang = 'en' }) {
     }
   }
 
+  async function handleRevokeSupportAccess() {
+    if (!organization?.id) return;
+    setRevokingSession(true);
+    try {
+      await apiFetch(`/organizations/${organization.id}/support-access/revoke`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Revoked by Business Owner from Audit Logs' }),
+      });
+      await fetchLogs();
+    } finally {
+      setRevokingSession(false);
+    }
+  }
+
   useEffect(() => {
     fetchLogs();
-  }, []);
+  }, [organization?.id]);
 
   const resourceTypes = useMemo(() => {
     const set = new Set(logs.map((l) => l.resource_type).filter(Boolean));
@@ -84,6 +114,58 @@ export default function AuditLogsView({ lang = 'en' }) {
 
   return (
     <div className="stack stack-gap-4">
+      {canManageSupportSessions && supportSessions.length > 0 && (
+        <div className="card">
+          <div className="row row-between row-wrap row-gap-2" style={{ marginBottom: 10 }}>
+            <div className="row row-gap-2">
+              <Shield size={16} style={{ color: 'var(--primary)' }} />
+              <strong className="text-sm tamil-text">
+                {lang === 'ta' ? 'Super Admin ஆதரவு அணுகல் அமர்வுகள்' : 'Super Admin Support Access Sessions'}
+              </strong>
+            </div>
+            {supportSessions.some((s) => !s.revoked_at && new Date(s.expires_at).getTime() > Date.now()) && (
+              <button
+                type="button"
+                className="btn btn-xs btn-danger"
+                disabled={revokingSession}
+                onClick={handleRevokeSupportAccess}
+              >
+                {revokingSession
+                  ? (lang === 'ta' ? 'ரத்து செய்கிறது...' : 'Revoking...')
+                  : (lang === 'ta' ? 'செயலில் உள்ள அணுகலை ரத்து செய்' : 'Revoke Active Access')}
+              </button>
+            )}
+          </div>
+          <div className="stack stack-gap-2">
+            {supportSessions.slice(0, 5).map((s) => {
+              const isRevoked = Boolean(s.revoked_at);
+              const isExpired = !isRevoked && new Date(s.expires_at).getTime() <= Date.now();
+              const isActive = !isRevoked && !isExpired;
+              return (
+                <div key={s.id} className="list-item" style={{ padding: '8px 10px' }}>
+                  <div className="row row-between row-wrap row-gap-2">
+                    <div className="text-sm">
+                      <strong>{s.super_admin_name || s.super_admin_email}</strong>{' '}
+                      <span className="pill-meta" style={{ marginLeft: 4 }}>
+                        {s.scope === 'full_support' ? 'Full Support' : 'Read-Only'}
+                      </span>
+                      <div className="text-xs muted" style={{ marginTop: 2 }}>{s.reason}</div>
+                    </div>
+                    <div className="row row-gap-2">
+                      <span className={`badge badge-dot ${isActive ? 'badge-active' : isRevoked ? 'badge-overdue' : 'badge-pending'}`}>
+                        {isActive ? 'Active' : isRevoked ? 'Revoked' : 'Expired'}
+                      </span>
+                      <span className="text-xs muted tabular">
+                        {new Date(s.created_at).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="card card-flush">
         <div className="table-toolbar">
           <div className="search-input-wrap grow" style={{ maxWidth: 360 }}>

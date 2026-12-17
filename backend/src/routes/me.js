@@ -88,6 +88,7 @@ router.get('/workspace', authenticateToken, async (req, res) => {
         role: isSuper ? 'super_admin' : req.auth.roleSlug || req.auth.user.role,
         is_super_admin: isSuper,
         acting_as_org: Boolean(req.auth.actingAsOrg),
+        support_access: req.auth.supportSession || null,
         branch_id: req.auth.branchId,
         branch_name: req.auth.user.branch_name,
         preferred_lang: req.auth.user.preferred_lang,

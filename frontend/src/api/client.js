@@ -20,7 +20,18 @@ export function getActiveManagedOrg() {
 
 export function setActiveManagedOrg(org) {
   if (org && org.id) {
-    sessionStorage.setItem('fp_managed_org', JSON.stringify({ id: org.id, name: org.name, slug: org.slug }));
+    sessionStorage.setItem(
+      'fp_managed_org',
+      JSON.stringify({
+        id: org.id,
+        name: org.name,
+        slug: org.slug,
+        session_id: org.session_id || null,
+        scope: org.scope || 'read_only',
+        expires_at: org.expires_at || null,
+        reason: org.reason || '',
+      })
+    );
   } else {
     sessionStorage.removeItem('fp_managed_org');
   }
@@ -63,6 +74,9 @@ export async function apiFetch(path, options = {}) {
   }
 
   if (!res.ok) {
+    if (res.status === 403 && data?.code === 'SUPPORT_ACCESS_REQUIRED') {
+      window.dispatchEvent(new CustomEvent('fp:support-access-expired', { detail: data }));
+    }
     const err = new Error(data.error || 'Request failed');
     err.status = res.status;
     err.data = data;

@@ -100,6 +100,8 @@ export default function App() {
     error: workspaceError,
     can,
     activeManagedOrg,
+    supportNotice,
+    clearSupportNotice,
     exitManagedOrg,
     refreshWorkspace,
     clearWorkspace,
@@ -134,6 +136,7 @@ export default function App() {
 
   const [commLoanId, setCommLoanId] = useState(null);
   const [commTone, setCommTone] = useState('polite');
+  const [supportRemainingSec, setSupportRemainingSec] = useState(null);
 
   const quickRef = useRef(null);
   const fabRef = useRef(null);
@@ -170,6 +173,28 @@ export default function App() {
   const effectiveRole = getEffectiveRole(user);
   const isManagingTenant = effectiveRole === 'super_admin' && Boolean(activeManagedOrg?.id);
   const navRole = isManagingTenant ? 'business_owner' : effectiveRole;
+
+  // Live countdown for time-bound Super Admin support access
+  useEffect(() => {
+    if (!isManagingTenant || !activeManagedOrg?.expires_at) {
+      setSupportRemainingSec(null);
+      return;
+    }
+    const updateCountdown = () => {
+      const diffSec = Math.max(0, Math.floor((new Date(activeManagedOrg.expires_at).getTime() - Date.now()) / 1000));
+      setSupportRemainingSec(diffSec);
+      if (diffSec === 0) {
+        exitManagedOrg(
+          lang === 'ta'
+            ? 'ஆதரவு அணுகல் நேரம் முடிந்துவிட்டது.'
+            : 'Support access session expired.'
+        ).then(() => setActiveTab('organizations'));
+      }
+    };
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 1000);
+    return () => clearInterval(timer);
+  }, [isManagingTenant, activeManagedOrg?.expires_at, exitManagedOrg, lang]);
 
   const navItems = useMemo(() => {
     if (!user) return [];
@@ -721,6 +746,20 @@ export default function App() {
         </header>
 
         <main className="workspace">
+          {supportNotice && !isManagingTenant && (
+            <div
+              className="alert alert-danger row row-between row-gap-2"
+              style={{ marginBottom: 14 }}
+            >
+              <div className="row row-gap-2">
+                <ShieldAlert size={16} />
+                <span>{supportNotice}</span>
+              </div>
+              <button type="button" className="btn btn-xs btn-secondary" onClick={clearSupportNotice}>
+                <X size={13} />
+              </button>
+            </div>
+          )}
           {isManagingTenant && (
             <div
               className="row row-between row-wrap row-gap-2"
@@ -732,12 +771,24 @@ export default function App() {
                 border: '1px solid var(--border)',
               }}
             >
-              <div className="row row-gap-2 text-sm">
+              <div className="row row-gap-2 text-sm row-wrap">
                 <Building2 size={15} style={{ color: 'var(--primary)' }} />
                 <strong style={{ color: 'var(--accent-highlight)' }}>
-                  {lang === 'ta'
-                    ? `நிர்வகிப்பது: ${activeManagedOrg.name} (Super Admin Mode)`
-                    : `Managing: ${activeManagedOrg.name} (Super Admin Mode)`}
+                  Support Access: {activeManagedOrg.name} (
+                  {activeManagedOrg.scope === 'full_support'
+                    ? (lang === 'ta' ? 'முழு ஆதரவு' : 'Full Support')
+                    : (lang === 'ta' ? 'படிக்க மட்டும்' : 'Read-Only')}
+                  )
+                  {supportRemainingSec !== null && (
+                    <>
+                      {' • '}
+                      {lang === 'ta' ? 'முடியும் நேரம்' : 'Expires in'}{' '}
+                      <span className="tabular">
+                        {String(Math.floor(supportRemainingSec / 60)).padStart(2, '0')}:
+                        {String(supportRemainingSec % 60).padStart(2, '0')}
+                      </span>
+                    </>
+                  )}
                 </strong>
               </div>
               <button
@@ -748,7 +799,7 @@ export default function App() {
                   setActiveTab('organizations');
                 }}
               >
-                ← {lang === 'ta' ? 'தள முகப்புக்குத் திரும்பு' : 'Exit to Platform Console'}
+                {lang === 'ta' ? 'ரத்து செய் & வெளியேறு' : 'Revoke & Exit'}
               </button>
             </div>
           )}

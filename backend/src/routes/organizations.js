@@ -449,4 +449,157 @@ router.patch('/roles/:id', authenticateToken, async (req, res) => {
   }
 });
 
+// GET /api/organizations/:id/support-access — List support access sessions (Super Admin or that org's Business Owner)
+router.get('/organizations/:id/support-access', authenticateToken, async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      return res.status(400).json({ error: 'Invalid organization id' });
+    }
+    const superUser = isSuperAdmin(req.auth);
+    const isOwnOwner =
+      (req.auth.roleSlug === 'business_owner' || req.auth.user?.role === 'business_owner') &&
+      Number(req.auth.organizationId) === orgId;
+    if (!superUser && !isOwnOwner) {
+      return res.status(403).json({ error: 'Only Super Admin or Business Owner can view support access sessions' });
+    }
+
+    const { rows } = await query(
+      `SELECT s.*, u.name AS super_admin_name, u.email AS super_admin_email
+       FROM support_access_sessions s
+       JOIN users u ON u.id = s.super_admin_id
+       WHERE s.organization_id = $1
+       ORDER BY s.created_at DESC, s.id DESC
+       LIMIT 25`,
+      [orgId]
+    );
+    res.json({ sessions: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/organizations/:id/support-access — Start time-bound, scoped support access (Super Admin only)
+router.post('/organizations/:id/support-access', authenticateToken, async (req, res) => {
+  try {
+    if (!isSuperAdmin(req.auth)) {
+      return res.status(403).json({ error: 'Only Platform Super Admin can initiate support access' });
+    }
+    const orgId = Number(req.params.id);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      return res.status(400).json({ error: 'Invalid organization id' });
+    }
+
+    const { reason, duration_minutes = 30, scope = 'read_only' } = req.body || {};
+    const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+    if (trimmedReason.length < 5) {
+      return res.status(400).json({ error: 'A support access reason (at least 5 characters) is required' });
+    }
+    const duration = Number(duration_minutes);
+    if (![15, 30, 60].includes(duration)) {
+      return res.status(400).json({ error: 'duration_minutes must be 15, 30, or 60' });
+    }
+    if (!['read_only', 'full_support'].includes(scope)) {
+      return res.status(400).json({ error: 'scope must be read_only or full_support' });
+    }
+
+    const orgRes = await query('SELECT id, name FROM organizations WHERE id = $1', [orgId]);
+    if (!orgRes.rows[0]) {
+      return res.status(404).json({ error: 'Organization not found' });
+    }
+
+    // Revoke any prior open session for this admin + org
+    await query(
+      `UPDATE support_access_sessions
+       SET revoked_at = CURRENT_TIMESTAMP
+       WHERE super_admin_id = $1 AND organization_id = $2 AND revoked_at IS NULL`,
+      [req.auth.userId, orgId]
+    );
+
+    const expiresAt = new Date(Date.now() + duration * 60 * 1000);
+    const { rows } = await query(
+      `INSERT INTO support_access_sessions
+       (super_admin_id, organization_id, reason, scope, expires_at)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [req.auth.userId, orgId, trimmedReason, scope, expiresAt]
+    );
+    const session = rows[0];
+
+    await writeAuditLog(null, {
+      organizationId: orgId,
+      actorUserId: req.auth.userId,
+      actorRole: 'super_admin',
+      supportSessionId: session.id,
+      action: 'SUPPORT_ACCESS_STARTED',
+      resourceType: 'support_access_session',
+      resourceId: session.id,
+      reason: trimmedReason,
+      metadata: {
+        scope,
+        duration_minutes: duration,
+        expires_at: session.expires_at,
+        target_organization: orgRes.rows[0].name,
+      },
+      req,
+    });
+
+    res.status(201).json({
+      session_id: session.id,
+      organization_id: session.organization_id,
+      scope: session.scope,
+      reason: session.reason,
+      expires_at: session.expires_at,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/organizations/:id/support-access/revoke — Revoke active support access (Super Admin or org's Business Owner)
+router.post('/organizations/:id/support-access/revoke', authenticateToken, async (req, res) => {
+  try {
+    const orgId = Number(req.params.id);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      return res.status(400).json({ error: 'Invalid organization id' });
+    }
+    const superUser = isSuperAdmin(req.auth);
+    const isOwnOwner =
+      (req.auth.roleSlug === 'business_owner' || req.auth.user?.role === 'business_owner') &&
+      Number(req.auth.organizationId) === orgId;
+    if (!superUser && !isOwnOwner) {
+      return res.status(403).json({ error: 'Only Super Admin or the organization Business Owner can revoke support access' });
+    }
+
+    const { rows } = await query(
+      `UPDATE support_access_sessions
+       SET revoked_at = CURRENT_TIMESTAMP
+       WHERE organization_id = $1
+         AND revoked_at IS NULL
+         AND expires_at > NOW()
+       RETURNING *`,
+      [orgId]
+    );
+
+    if (rows.length > 0) {
+      await writeAuditLog(null, {
+        organizationId: orgId,
+        actorUserId: req.auth.userId,
+        actorRole: superUser ? 'super_admin' : 'business_owner',
+        supportSessionId: rows[0].id,
+        action: 'SUPPORT_ACCESS_REVOKED',
+        resourceType: 'support_access_session',
+        resourceId: rows[0].id,
+        reason: typeof req.body?.reason === 'string' && req.body.reason.trim() ? req.body.reason.trim() : 'Support access revoked',
+        metadata: { revoked_count: rows.length },
+        req,
+      });
+    }
+
+    res.json({ revoked_count: rows.length, revoked: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;

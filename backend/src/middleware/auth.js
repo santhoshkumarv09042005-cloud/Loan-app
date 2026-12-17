@@ -40,8 +40,44 @@ export async function authenticateToken(req, res, next) {
         if (!orgCheck.rows[0]) {
           return res.status(404).json({ error: 'Target organization not found' });
         }
+
+        const sessionRes = await query(
+          `SELECT id, scope, expires_at
+           FROM support_access_sessions
+           WHERE super_admin_id = $1
+             AND organization_id = $2
+             AND revoked_at IS NULL
+             AND expires_at > NOW()
+           ORDER BY id DESC
+           LIMIT 1`,
+          [auth.userId, targetOrgId]
+        );
+        const session = sessionRes.rows[0];
+        if (!session) {
+          return res.status(403).json({
+            error: 'Support access session expired or not authorized',
+            code: 'SUPPORT_ACCESS_REQUIRED',
+          });
+        }
+
+        const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+        const isRevokeCall = req.originalUrl?.includes('/support-access/revoke');
+        if (session.scope === 'read_only' && isMutating && !isRevokeCall) {
+          return res.status(403).json({
+            error: 'Read-only support access blocks mutating requests',
+            code: 'SUPPORT_ACCESS_READ_ONLY',
+          });
+        }
+
         auth.organizationId = targetOrgId;
         auth.actingAsOrg = true;
+        auth.supportSessionId = session.id;
+        auth.supportSession = {
+          session_id: session.id,
+          organization_id: targetOrgId,
+          scope: session.scope,
+          expires_at: session.expires_at,
+        };
         const brRes = await query(
           'SELECT id FROM branches WHERE organization_id = $1 ORDER BY id ASC LIMIT 1',
           [targetOrgId]
