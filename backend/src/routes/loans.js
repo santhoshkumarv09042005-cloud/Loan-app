@@ -1,5 +1,5 @@
 import express from 'express';
-import { query } from '../db/index.js';
+import { query, getPool } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
 import { calculateLoanSchedule } from '../utils/loanMath.js';
@@ -7,38 +7,82 @@ import { writeAuditLog } from '../utils/audit.js';
 
 const router = express.Router();
 
-router.post('/preview', authenticateToken, requirePermission('loans', 'view'), (req, res) => {
-  try {
-    const {
-      principal_amount,
-      interest_rate,
-      rate_period = 'annual',
-      interest_type = 'reducing',
-      tenure_months,
-      disbursement_date,
-    } = req.body;
+const LOCKED_STAGES = new Set(['approved', 'agreement', 'disbursed', 'active', 'closed']);
+const ALLOWED_STAGE_TRANSITIONS = {
+  enquiry: ['application', 'rejected'],
+  application: ['document_collection', 'verification', 'rejected'],
+  document_collection: ['verification', 'rejected'],
+  verification: ['review', 'approved', 'rejected'],
+  review: ['approved', 'rejected'],
+  approved: ['agreement', 'disbursed', 'active', 'rejected'],
+  agreement: ['disbursed', 'active'],
+  disbursed: ['active', 'closed'],
+  active: ['closed'],
+  rejected: [],
+  closed: [],
+};
 
-    if (!principal_amount || !tenure_months) {
-      return res.status(400).json({ error: 'Principal and tenure are required' });
+async function resolveProductConfig(organizationId, body) {
+  let product = null;
+  if (body.product_id) {
+    const prodRes = await query(
+      'SELECT * FROM loan_products WHERE id = $1 AND organization_id = $2',
+      [body.product_id, organizationId]
+    );
+    if (!prodRes.rows[0]) {
+      const err = new Error('Loan product not found');
+      err.status = 404;
+      throw err;
     }
-
-    const result = calculateLoanSchedule({
-      principal: principal_amount,
-      interestRate: interest_rate || 0,
-      ratePeriod: rate_period,
-      interestType: interest_type,
-      tenureMonths: tenure_months,
-      disbursementDate: disbursement_date,
-    });
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    product = prodRes.rows[0];
   }
-});
+
+  return {
+    product,
+    interestRate: body.interest_rate ?? (product ? Number(product.default_interest_rate) : 0),
+    ratePeriod: body.rate_period || 'annual',
+    interestMethod: body.interest_method || body.interest_type || product?.interest_method || 'reducing',
+    repaymentFrequency: body.repayment_frequency || product?.repayment_frequency || 'monthly',
+    processingFeeType: body.processing_fee_type || product?.processing_fee_type || 'percent',
+    processingFeeValue: body.processing_fee_value ?? (product ? Number(product.processing_fee_value) : 0),
+    roundingRule: body.rounding_rule || product?.rounding_rule || 'exact_paise',
+  };
+}
+
+function handlePreview(req, res) {
+  (async () => {
+    try {
+      const { principal_amount, tenure_months, tenure, disbursement_date } = req.body;
+      const resolvedTenure = tenure ?? tenure_months;
+      if (!principal_amount || !resolvedTenure) {
+        return res.status(400).json({ error: 'Principal and tenure are required' });
+      }
+      const cfg = await resolveProductConfig(req.auth.organizationId, req.body);
+      const result = calculateLoanSchedule({
+        principal: principal_amount,
+        interestRate: cfg.interestRate,
+        ratePeriod: cfg.ratePeriod,
+        interestMethod: cfg.interestMethod,
+        repaymentFrequency: cfg.repaymentFrequency,
+        tenure: resolvedTenure,
+        disbursementDate: disbursement_date,
+        processingFeeType: cfg.processingFeeType,
+        processingFeeValue: cfg.processingFeeValue,
+        roundingRule: cfg.roundingRule,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  })();
+}
+
+router.post('/preview', authenticateToken, requirePermission('loans', 'view'), handlePreview);
+router.post('/preview-schedule', authenticateToken, requirePermission('loans', 'view'), handlePreview);
 
 router.get('/', authenticateToken, requirePermission('loans', 'view'), async (req, res) => {
   try {
-    const { status, search } = req.query;
+    const { status, pipeline_stage, search } = req.query;
     const scope = buildScopeFilter({
       auth: req.auth,
       alias: 'l',
@@ -55,6 +99,10 @@ router.get('/', authenticateToken, requirePermission('loans', 'view'), async (re
       params.push(status);
       conditions.push(`l.status = $${params.length}`);
     }
+    if (pipeline_stage && pipeline_stage !== 'all') {
+      params.push(pipeline_stage);
+      conditions.push(`l.pipeline_stage = $${params.length}`);
+    }
     if (search && search.trim()) {
       params.push(`%${search.trim()}%`);
       conditions.push(
@@ -68,11 +116,14 @@ router.get('/', authenticateToken, requirePermission('loans', 'view'), async (re
               c.tamil_name AS customer_tamil_name,
               c.phone AS customer_phone,
               c.preferred_language,
+              lp.name AS product_name,
+              lp.code AS product_code,
               (l.principal_amount - l.principal_paid) AS principal_outstanding,
               (l.total_interest - l.interest_paid) AS interest_outstanding,
               ((l.principal_amount - l.principal_paid) + (l.total_interest - l.interest_paid)) AS total_outstanding
        FROM loans l
        JOIN customers c ON c.id = l.customer_id AND c.organization_id = l.organization_id
+       LEFT JOIN loan_products lp ON lp.id = l.product_id AND lp.organization_id = l.organization_id
        WHERE ${conditions.join(' AND ')}
        ORDER BY l.id DESC`,
       params
@@ -103,35 +154,50 @@ router.get('/:id', authenticateToken, requirePermission('loans', 'view'), async 
               c.whatsapp_number,
               c.city,
               c.preferred_language,
+              lp.name AS product_name,
+              lp.code AS product_code,
               (l.principal_amount - l.principal_paid) AS principal_outstanding,
               (l.total_interest - l.interest_paid) AS interest_outstanding,
               ((l.principal_amount - l.principal_paid) + (l.total_interest - l.interest_paid)) AS total_outstanding
        FROM loans l
        JOIN customers c ON c.id = l.customer_id AND c.organization_id = l.organization_id
+       LEFT JOIN loan_products lp ON lp.id = l.product_id AND lp.organization_id = l.organization_id
        WHERE l.id = $1 AND ${scope.clause}`,
       [id, ...scope.params]
     );
     if (!loanRes.rows[0]) return res.status(404).json({ error: 'Loan not found' });
 
     const orgId = req.auth.organizationId;
-    const scheduleRes = await query(
-      'SELECT * FROM repayment_schedule WHERE loan_id = $1 AND organization_id = $2 ORDER BY installment_no ASC',
-      [id, orgId]
-    );
-    const paymentsRes = await query(
-      'SELECT * FROM payments WHERE loan_id = $1 AND organization_id = $2 ORDER BY payment_date DESC, id DESC',
-      [id, orgId]
-    );
-    const commsRes = await query(
-      'SELECT * FROM communications WHERE loan_id = $1 AND organization_id = $2 ORDER BY created_at DESC',
-      [id, orgId]
-    );
+    const [scheduleRes, paymentsRes, commsRes, versionsRes, collateralRes] = await Promise.all([
+      query(
+        'SELECT * FROM repayment_schedule WHERE loan_id = $1 AND organization_id = $2 ORDER BY installment_no ASC',
+        [id, orgId]
+      ),
+      query(
+        'SELECT * FROM payments WHERE loan_id = $1 AND organization_id = $2 ORDER BY payment_date DESC, id DESC',
+        [id, orgId]
+      ),
+      query(
+        'SELECT * FROM communications WHERE loan_id = $1 AND organization_id = $2 ORDER BY created_at DESC',
+        [id, orgId]
+      ),
+      query(
+        'SELECT * FROM loan_term_versions WHERE loan_id = $1 AND organization_id = $2 ORDER BY version_number DESC',
+        [id, orgId]
+      ),
+      query(
+        'SELECT * FROM loan_collateral WHERE loan_id = $1 AND organization_id = $2 ORDER BY id DESC',
+        [id, orgId]
+      ),
+    ]);
 
     res.json({
       loan: loanRes.rows[0],
       schedule: scheduleRes.rows,
       payments: paymentsRes.rows,
       communications: commsRes.rows,
+      term_versions: versionsRes.rows,
+      collateral: collateralRes.rows,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -142,18 +208,24 @@ router.post('/', authenticateToken, requirePermission('loans', 'create'), async 
   try {
     const {
       customer_id,
-      loan_type = 'Business Working Capital',
+      product_id = null,
+      loan_type,
       principal_amount,
-      interest_rate,
-      rate_period = 'annual',
-      interest_type = 'reducing',
       tenure_months,
+      tenure,
       disbursement_date,
       collateral_note = '',
+      pipeline_stage = 'active',
     } = req.body;
 
-    if (!customer_id || !principal_amount || !tenure_months) {
+    const resolvedTenure = tenure ?? tenure_months;
+    if (!customer_id || !principal_amount || !resolvedTenure) {
       return res.status(400).json({ error: 'Customer, principal amount, and tenure are required' });
+    }
+
+    const validInitialStages = ['enquiry', 'application', 'document_collection', 'verification', 'review', 'active'];
+    if (!validInitialStages.includes(pipeline_stage)) {
+      return res.status(400).json({ error: `Invalid initial pipeline_stage '${pipeline_stage}'` });
     }
 
     // Verify customer belongs to authenticated user's organization and scope
@@ -173,55 +245,70 @@ router.post('/', authenticateToken, requirePermission('loans', 'create'), async 
       return res.status(404).json({ error: 'Customer not found' });
     }
 
+    const cfg = await resolveProductConfig(req.auth.organizationId, { ...req.body, product_id });
     const disbDate = disbursement_date || new Date().toISOString().slice(0, 10);
     const calc = calculateLoanSchedule({
       principal: principal_amount,
-      interestRate: interest_rate || 0,
-      ratePeriod: rate_period,
-      interestType: interest_type,
-      tenureMonths: tenure_months,
+      interestRate: cfg.interestRate,
+      ratePeriod: cfg.ratePeriod,
+      interestMethod: cfg.interestMethod,
+      repaymentFrequency: cfg.repaymentFrequency,
+      tenure: resolvedTenure,
       disbursementDate: disbDate,
+      processingFeeType: cfg.processingFeeType,
+      processingFeeValue: cfg.processingFeeValue,
+      roundingRule: cfg.roundingRule,
     });
 
     const loanNumber = 'LN-2026-' + Math.floor(100 + Math.random() * 899);
     const firstDueDate = calc.schedule[0]?.due_date || disbDate;
     const branchId = custCheck.rows[0].branch_id || req.auth.branchId;
+    const isImmediateActive = pipeline_stage === 'active';
+    const resolvedLoanType = loan_type || cfg.product?.name || 'Business Working Capital';
 
     const loanRes = await query(
       `INSERT INTO loans
-       (organization_id, branch_id, assigned_to, loan_number, customer_id, loan_type, principal_amount, interest_rate, rate_period, interest_type, tenure_months, emi_amount, total_interest, disbursement_date, next_due_date, status, collateral_note, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,$17)
+       (organization_id, branch_id, assigned_to, product_id, pipeline_stage, repayment_frequency, processing_fee, loan_number, customer_id, loan_type, principal_amount, interest_rate, rate_period, interest_type, tenure_months, emi_amount, total_interest, disbursement_date, next_due_date, status, collateral_note, created_by, disbursed_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
        RETURNING *`,
       [
         req.auth.organizationId,
         branchId,
         req.auth.userId,
+        cfg.product?.id || null,
+        pipeline_stage,
+        cfg.repaymentFrequency,
+        calc.processingFee,
         loanNumber,
         customer_id,
-        loan_type,
+        resolvedLoanType,
         principal_amount,
-        interest_rate || 0,
-        rate_period,
-        interest_type,
-        tenure_months,
+        cfg.interestRate,
+        cfg.ratePeriod,
+        cfg.interestMethod,
+        resolvedTenure,
         calc.emi_amount,
         calc.total_interest,
         disbDate,
-        firstDueDate,
+        isImmediateActive ? firstDueDate : null,
+        isImmediateActive ? 'active' : 'application',
         collateral_note,
         req.auth.userId,
+        isImmediateActive ? new Date().toISOString() : null,
       ]
     );
 
     const loan = loanRes.rows[0];
 
-    for (const row of calc.schedule) {
-      await query(
-        `INSERT INTO repayment_schedule
-         (organization_id, loan_id, installment_no, due_date, principal_due, interest_due, total_due, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'upcoming')`,
-        [req.auth.organizationId, loan.id, row.installment_no, row.due_date, row.principal_due, row.interest_due, row.total_due]
-      );
+    if (isImmediateActive) {
+      for (const row of calc.schedule) {
+        await query(
+          `INSERT INTO repayment_schedule
+           (organization_id, loan_id, installment_no, due_date, principal_due, interest_due, total_due, status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'upcoming')`,
+          [req.auth.organizationId, loan.id, row.installment_no, row.due_date, row.principal_due, row.interest_due, row.total_due]
+        );
+      }
     }
 
     await writeAuditLog(null, {
@@ -235,6 +322,367 @@ router.post('/', authenticateToken, requirePermission('loans', 'create'), async 
     });
 
     res.status(201).json({ loan, schedule: calc.schedule });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+router.patch('/:id', authenticateToken, requirePermission('loans', 'edit'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+
+    const existingRes = await query(
+      `SELECT l.* FROM loans l WHERE l.id = $1 AND ${scope.clause}`,
+      [id, ...scope.params]
+    );
+    const loan = existingRes.rows[0];
+    if (!loan) return res.status(404).json({ error: 'Loan not found' });
+
+    if (LOCKED_STAGES.has(loan.pipeline_stage)) {
+      return res.status(409).json({
+        error: `Cannot edit loan terms after stage '${loan.pipeline_stage}'. Formal amendment/versioning is required.`,
+      });
+    }
+
+    const { principal_amount, interest_rate, tenure_months, collateral_note } = req.body;
+    const nextPrincipal = principal_amount ?? loan.principal_amount;
+    const nextRate = interest_rate ?? loan.interest_rate;
+    const nextTenure = tenure_months ?? loan.tenure_months;
+
+    const calc = calculateLoanSchedule({
+      principal: nextPrincipal,
+      interestRate: nextRate,
+      ratePeriod: loan.rate_period,
+      interestMethod: loan.interest_type,
+      repaymentFrequency: loan.repayment_frequency,
+      tenure: nextTenure,
+      disbursementDate: loan.disbursement_date,
+    });
+
+    const updatedRes = await query(
+      `UPDATE loans
+       SET principal_amount = $1,
+           interest_rate = $2,
+           tenure_months = $3,
+           emi_amount = $4,
+           total_interest = $5,
+           collateral_note = COALESCE($6, collateral_note)
+       WHERE id = $7 AND organization_id = $8
+       RETURNING *`,
+      [
+        nextPrincipal,
+        nextRate,
+        nextTenure,
+        calc.emi_amount,
+        calc.total_interest,
+        collateral_note ?? null,
+        loan.id,
+        req.auth.organizationId,
+      ]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'loan.updated',
+      resourceType: 'loan',
+      resourceId: loan.id,
+      beforeState: loan,
+      afterState: updatedRes.rows[0],
+      req,
+    });
+
+    res.json(updatedRes.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.patch('/:id/stage', authenticateToken, requirePermission('loans', 'edit'), async (req, res) => {
+  const pool = await getPool();
+  const client = await pool.connect();
+  try {
+    const { id } = req.params;
+    const { stage, reason = '' } = req.body;
+    if (!stage) return res.status(400).json({ error: 'Target stage is required' });
+
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+
+    const loanRes = await client.query(
+      `SELECT l.* FROM loans l WHERE l.id = $1 AND ${scope.clause}`,
+      [id, ...scope.params]
+    );
+    const loan = loanRes.rows[0];
+    if (!loan) {
+      client.release();
+      return res.status(404).json({ error: 'Loan not found' });
+    }
+
+    const allowedNext = ALLOWED_STAGE_TRANSITIONS[loan.pipeline_stage] || [];
+    if (!allowedNext.includes(stage)) {
+      client.release();
+      return res.status(400).json({
+        error: `Invalid transition from '${loan.pipeline_stage}' to '${stage}'`,
+      });
+    }
+
+    if (stage === 'approved') {
+      if (!req.auth.permissions.has('loans:approve')) {
+        client.release();
+        return res.status(403).json({ error: 'Forbidden: missing permission loans:approve' });
+      }
+      if (Number(loan.principal_amount) > Number(req.auth.approvalLimit || 0)) {
+        client.release();
+        return res.status(403).json({
+          error: `Approval limit exceeded (limit: ${req.auth.approvalLimit}, principal: ${loan.principal_amount}). Escalation required.`,
+        });
+      }
+    }
+
+    await client.query('BEGIN');
+
+    let nextStatus = loan.status;
+    let nextDueDate = loan.next_due_date;
+    let approvedBy = loan.approved_by;
+    let approvedAt = loan.approved_at;
+    let disbursedAt = loan.disbursed_at;
+    let closedAt = loan.closed_at;
+    let rejectionReason = loan.rejection_reason;
+    let createdSchedule = null;
+
+    if (stage === 'rejected') {
+      nextStatus = 'rejected';
+      rejectionReason = reason || 'Rejected during review';
+    } else if (stage === 'approved') {
+      nextStatus = 'approved';
+      approvedBy = req.auth.userId;
+      approvedAt = new Date().toISOString();
+
+      const cfg = await resolveProductConfig(req.auth.organizationId, {
+        product_id: loan.product_id,
+        interest_rate: loan.interest_rate,
+        rate_period: loan.rate_period,
+        interest_method: loan.interest_type,
+        repayment_frequency: loan.repayment_frequency,
+      });
+      const calc = calculateLoanSchedule({
+        principal: loan.principal_amount,
+        interestRate: loan.interest_rate,
+        ratePeriod: loan.rate_period,
+        interestMethod: loan.interest_type,
+        repaymentFrequency: loan.repayment_frequency,
+        tenure: loan.tenure_months,
+        disbursementDate: loan.disbursement_date,
+        processingFeeType: cfg.processingFeeType,
+        processingFeeValue: cfg.processingFeeValue,
+        roundingRule: cfg.roundingRule,
+      });
+
+      await client.query(
+        `INSERT INTO loan_term_versions
+         (organization_id, loan_id, version_number, principal, interest_rate, interest_method, repayment_frequency, tenure, processing_fee, total_payable, schedule_snapshot, approved_by, reason)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13)
+         ON CONFLICT (loan_id, version_number) DO NOTHING`,
+        [
+          req.auth.organizationId,
+          loan.id,
+          loan.current_term_version || 1,
+          loan.principal_amount,
+          loan.interest_rate,
+          loan.interest_type,
+          loan.repayment_frequency,
+          loan.tenure_months,
+          loan.processing_fee || 0,
+          calc.totalPayable,
+          JSON.stringify(calc.schedule),
+          req.auth.userId,
+          reason || 'Initial approval snapshot',
+        ]
+      );
+    } else if (stage === 'disbursed' || stage === 'active') {
+      nextStatus = 'active';
+      disbursedAt = disbursedAt || new Date().toISOString();
+
+      const schedCheck = await client.query(
+        'SELECT COUNT(*)::int AS cnt FROM repayment_schedule WHERE loan_id = $1 AND organization_id = $2',
+        [loan.id, req.auth.organizationId]
+      );
+      if (schedCheck.rows[0].cnt === 0) {
+        const verRes = await client.query(
+          'SELECT schedule_snapshot FROM loan_term_versions WHERE loan_id = $1 AND organization_id = $2 ORDER BY version_number DESC LIMIT 1',
+          [loan.id, req.auth.organizationId]
+        );
+        let rowsToInsert = verRes.rows[0]?.schedule_snapshot;
+        if (!Array.isArray(rowsToInsert) || rowsToInsert.length === 0) {
+          const calc = calculateLoanSchedule({
+            principal: loan.principal_amount,
+            interestRate: loan.interest_rate,
+            ratePeriod: loan.rate_period,
+            interestMethod: loan.interest_type,
+            repaymentFrequency: loan.repayment_frequency,
+            tenure: loan.tenure_months,
+            disbursementDate: loan.disbursement_date,
+          });
+          rowsToInsert = calc.schedule;
+        }
+        createdSchedule = rowsToInsert;
+        nextDueDate = rowsToInsert[0]?.due_date || rowsToInsert[0]?.dueDate || loan.disbursement_date;
+        for (const r of rowsToInsert) {
+          await client.query(
+            `INSERT INTO repayment_schedule
+             (organization_id, loan_id, installment_no, due_date, principal_due, interest_due, total_due, status)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'upcoming')`,
+            [
+              req.auth.organizationId,
+              loan.id,
+              r.installment_no ?? r.installmentNumber,
+              r.due_date ?? r.dueDate,
+              r.principal_due ?? r.principalDue,
+              r.interest_due ?? r.interestDue,
+              r.total_due ?? r.totalDue,
+            ]
+          );
+        }
+      }
+    } else if (stage === 'closed') {
+      nextStatus = 'closed';
+      closedAt = new Date().toISOString();
+    }
+
+    const updatedRes = await client.query(
+      `UPDATE loans
+       SET pipeline_stage = $1,
+           status = $2,
+           next_due_date = $3,
+           approved_by = $4,
+           approved_at = $5,
+           disbursed_at = $6,
+           closed_at = $7,
+           rejection_reason = $8
+       WHERE id = $9 AND organization_id = $10
+       RETURNING *`,
+      [
+        stage,
+        nextStatus,
+        nextDueDate,
+        approvedBy,
+        approvedAt,
+        disbursedAt,
+        closedAt,
+        rejectionReason,
+        loan.id,
+        req.auth.organizationId,
+      ]
+    );
+
+    await writeAuditLog(client, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'loan.stage_changed',
+      resourceType: 'loan',
+      resourceId: loan.id,
+      reason: reason || `Transitioned from ${loan.pipeline_stage} to ${stage}`,
+      beforeState: { pipeline_stage: loan.pipeline_stage, status: loan.status },
+      afterState: { pipeline_stage: stage, status: nextStatus },
+      req,
+    });
+
+    await client.query('COMMIT');
+    res.json({ loan: updatedRes.rows[0], schedule: createdSchedule });
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    res.status(err.status || 500).json({ error: err.message });
+  } finally {
+    client.release();
+  }
+});
+
+// Loan Collateral CRUD
+router.get('/:id/collateral', authenticateToken, requirePermission('loans', 'view'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const loanCheck = await query(`SELECT l.id FROM loans l WHERE l.id = $1 AND ${scope.clause}`, [id, ...scope.params]);
+    if (!loanCheck.rows[0]) return res.status(404).json({ error: 'Loan not found' });
+
+    const { rows } = await query(
+      'SELECT * FROM loan_collateral WHERE loan_id = $1 AND organization_id = $2 ORDER BY id DESC',
+      [id, req.auth.organizationId]
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:id/collateral', authenticateToken, requirePermission('loans', 'edit'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const loanCheck = await query(
+      `SELECT l.id, l.customer_id FROM loans l WHERE l.id = $1 AND ${scope.clause}`,
+      [id, ...scope.params]
+    );
+    const loan = loanCheck.rows[0];
+    if (!loan) return res.status(404).json({ error: 'Loan not found' });
+
+    const { asset_type, description, estimated_value = 0, valuation_date = null, document_ref = '' } = req.body;
+    if (!asset_type || !description) {
+      return res.status(400).json({ error: 'asset_type and description are required' });
+    }
+
+    const { rows } = await query(
+      `INSERT INTO loan_collateral
+       (organization_id, loan_id, customer_id, asset_type, description, estimated_value, valuation_date, document_ref, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pledged')
+       RETURNING *`,
+      [req.auth.organizationId, loan.id, loan.customer_id, asset_type, description, estimated_value, valuation_date, document_ref]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'loan_collateral.created',
+      resourceType: 'loan_collateral',
+      resourceId: rows[0].id,
+      afterState: rows[0],
+      req,
+    });
+
+    res.status(201).json(rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

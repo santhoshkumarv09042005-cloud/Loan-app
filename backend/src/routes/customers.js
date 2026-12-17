@@ -6,6 +6,43 @@ import { writeAuditLog } from '../utils/audit.js';
 
 const router = express.Router();
 
+// Org-scoped duplicate detection (must precede /:id)
+router.get('/check-duplicate', authenticateToken, requirePermission('customers', 'view'), async (req, res) => {
+  try {
+    const phone = (req.query.phone || '').trim();
+    const idProof = (req.query.id_proof || '').trim();
+    if (!phone && !idProof) {
+      return res.json({ duplicates: [] });
+    }
+
+    const conditions = ['organization_id = $1'];
+    const params = [req.auth.organizationId];
+    const matchers = [];
+
+    if (phone) {
+      params.push(phone);
+      matchers.push(`phone = $${params.length}`);
+    }
+    if (idProof) {
+      params.push(idProof);
+      matchers.push(`kyc_number = $${params.length}`);
+    }
+    conditions.push(`(${matchers.join(' OR ')})`);
+
+    const { rows } = await query(
+      `SELECT id, customer_code, full_name, phone, kyc_type, kyc_number
+       FROM customers
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY id DESC`,
+      params
+    );
+
+    res.json({ duplicates: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/', authenticateToken, requirePermission('customers', 'view'), async (req, res) => {
   try {
     const search = (req.query.search || '').trim();
@@ -55,7 +92,7 @@ router.get('/', authenticateToken, requirePermission('customers', 'view'), async
   }
 });
 
-router.get('/:id', authenticateToken, requirePermission('customers', 'view'), async (req, res) => {
+async function loadCustomer360(req, res) {
   try {
     const { id } = req.params;
     const scope = buildScopeFilter({
@@ -74,33 +111,53 @@ router.get('/:id', authenticateToken, requirePermission('customers', 'view'), as
     if (!custRes.rows[0]) return res.status(404).json({ error: 'Customer not found' });
 
     const orgId = req.auth.organizationId;
-    const loansRes = await query(
-      'SELECT * FROM loans WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC',
-      [id, orgId]
+    const [loansRes, paymentsRes, commsRes, ptpRes, relRes, colRes, verifRes] = await Promise.all([
+      query('SELECT * FROM loans WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC', [id, orgId]),
+      query(
+        `SELECT p.*, l.loan_number
+         FROM payments p
+         JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
+         WHERE p.customer_id = $1 AND p.organization_id = $2
+         ORDER BY p.payment_date DESC`,
+        [id, orgId]
+      ),
+      query(
+        `SELECT cm.*, l.loan_number
+         FROM communications cm
+         LEFT JOIN loans l ON l.id = cm.loan_id AND l.organization_id = cm.organization_id
+         WHERE cm.customer_id = $1 AND cm.organization_id = $2
+         ORDER BY cm.created_at DESC`,
+        [id, orgId]
+      ),
+      query(
+        `SELECT ptp.*, l.loan_number
+         FROM promise_to_pay ptp
+         JOIN loans l ON l.id = ptp.loan_id AND l.organization_id = ptp.organization_id
+         WHERE ptp.customer_id = $1 AND ptp.organization_id = $2
+         ORDER BY ptp.promised_date DESC`,
+        [id, orgId]
+      ),
+      query(
+        'SELECT * FROM customer_relationships WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC',
+        [id, orgId]
+      ),
+      query(
+        'SELECT * FROM loan_collateral WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC',
+        [id, orgId]
+      ),
+      query(
+        'SELECT * FROM customer_verifications WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC',
+        [id, orgId]
+      ),
+    ]);
+
+    const principalOutstanding = loansRes.rows.reduce(
+      (acc, l) => (l.status !== 'closed' ? acc + (Number(l.principal_amount) - Number(l.principal_paid)) : acc),
+      0
     );
-    const paymentsRes = await query(
-      `SELECT p.*, l.loan_number
-       FROM payments p
-       JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
-       WHERE p.customer_id = $1 AND p.organization_id = $2
-       ORDER BY p.payment_date DESC`,
-      [id, orgId]
-    );
-    const commsRes = await query(
-      `SELECT cm.*, l.loan_number
-       FROM communications cm
-       LEFT JOIN loans l ON l.id = cm.loan_id AND l.organization_id = cm.organization_id
-       WHERE cm.customer_id = $1 AND cm.organization_id = $2
-       ORDER BY cm.created_at DESC`,
-      [id, orgId]
-    );
-    const ptpRes = await query(
-      `SELECT ptp.*, l.loan_number
-       FROM promise_to_pay ptp
-       JOIN loans l ON l.id = ptp.loan_id AND l.organization_id = ptp.organization_id
-       WHERE ptp.customer_id = $1 AND ptp.organization_id = $2
-       ORDER BY ptp.promised_date DESC`,
-      [id, orgId]
+    const interestOutstanding = loansRes.rows.reduce(
+      (acc, l) => (l.status !== 'closed' ? acc + (Number(l.total_interest) - Number(l.interest_paid)) : acc),
+      0
     );
 
     res.json({
@@ -109,11 +166,23 @@ router.get('/:id', authenticateToken, requirePermission('customers', 'view'), as
       payments: paymentsRes.rows,
       communications: commsRes.rows,
       promises: ptpRes.rows,
+      relationships: relRes.rows,
+      collateral: colRes.rows,
+      verifications: verifRes.rows,
+      outstanding_summary: {
+        principal_outstanding: +principalOutstanding.toFixed(2),
+        interest_outstanding: +interestOutstanding.toFixed(2),
+        total_outstanding: +(principalOutstanding + interestOutstanding).toFixed(2),
+        active_loans: loansRes.rows.filter((l) => l.status !== 'closed' && l.status !== 'rejected').length,
+      },
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
-});
+}
+
+router.get('/:id', authenticateToken, requirePermission('customers', 'view'), loadCustomer360);
+router.get('/:id/360', authenticateToken, requirePermission('customers', 'view'), loadCustomer360);
 
 router.post('/', authenticateToken, requirePermission('customers', 'create'), async (req, res) => {
   try {
@@ -135,6 +204,13 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
     if (!full_name || !phone) {
       return res.status(400).json({ error: 'Full name and phone number are required' });
     }
+
+    const dupRes = await query(
+      `SELECT id, customer_code, full_name, phone
+       FROM customers
+       WHERE organization_id = $1 AND (phone = $2 OR ($3 != '' AND kyc_number = $3))`,
+      [req.auth.organizationId, phone, kyc_number || '']
+    );
 
     const code = 'FP-CUST-' + Math.floor(100 + Math.random() * 899);
     const { rows } = await query(
@@ -173,7 +249,11 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
       req,
     });
 
-    res.status(201).json(rows[0]);
+    const created = rows[0];
+    if (dupRes.rows.length > 0) {
+      created.duplicate_warning = dupRes.rows;
+    }
+    res.status(201).json(created);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -222,6 +302,151 @@ router.patch('/:id', authenticateToken, requirePermission('customers', 'edit'), 
     });
 
     res.json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Customer Relationships (Guarantors, Co-borrowers, Family, References)
+router.get('/:id/relationships', authenticateToken, requirePermission('customers', 'view'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'c',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const check = await query(`SELECT c.id FROM customers c WHERE c.id = $1 AND ${scope.clause}`, [id, ...scope.params]);
+    if (!check.rows[0]) return res.status(404).json({ error: 'Customer not found' });
+
+    const { rows } = await query(
+      'SELECT * FROM customer_relationships WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC',
+      [id, req.auth.organizationId]
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:id/relationships', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'c',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const check = await query(`SELECT c.id FROM customers c WHERE c.id = $1 AND ${scope.clause}`, [id, ...scope.params]);
+    if (!check.rows[0]) return res.status(404).json({ error: 'Customer not found' });
+
+    const {
+      relationship_type = 'guarantor',
+      full_name,
+      phone = '',
+      id_proof_type = '',
+      id_proof_number = '',
+      address = '',
+      loan_id = null,
+      notes = '',
+    } = req.body;
+
+    if (!full_name) return res.status(400).json({ error: 'full_name is required' });
+
+    const { rows } = await query(
+      `INSERT INTO customer_relationships
+       (organization_id, customer_id, loan_id, relationship_type, full_name, phone, id_proof_type, id_proof_number, address, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       RETURNING *`,
+      [req.auth.organizationId, id, loan_id, relationship_type, full_name, phone, id_proof_type, id_proof_number, address, notes]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'customer_relationship.created',
+      resourceType: 'customer_relationship',
+      resourceId: rows[0].id,
+      afterState: rows[0],
+      req,
+    });
+
+    res.status(201).json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Customer Verifications
+router.get('/:id/verifications', authenticateToken, requirePermission('customers', 'view'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'c',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const check = await query(`SELECT c.id FROM customers c WHERE c.id = $1 AND ${scope.clause}`, [id, ...scope.params]);
+    if (!check.rows[0]) return res.status(404).json({ error: 'Customer not found' });
+
+    const { rows } = await query(
+      'SELECT * FROM customer_verifications WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC',
+      [id, req.auth.organizationId]
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:id/verifications', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'c',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const check = await query(`SELECT c.id FROM customers c WHERE c.id = $1 AND ${scope.clause}`, [id, ...scope.params]);
+    if (!check.rows[0]) return res.status(404).json({ error: 'Customer not found' });
+
+    const { check_type, status = 'verified', notes = '' } = req.body;
+    if (!check_type) return res.status(400).json({ error: 'check_type is required' });
+
+    const verifiedAt = status === 'verified' ? new Date().toISOString() : null;
+    const verifiedBy = status === 'verified' ? req.auth.userId : null;
+
+    const { rows } = await query(
+      `INSERT INTO customer_verifications
+       (organization_id, customer_id, check_type, status, verified_by, verified_at, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       RETURNING *`,
+      [req.auth.organizationId, id, check_type, status, verifiedBy, verifiedAt, notes]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'customer_verification.recorded',
+      resourceType: 'customer_verification',
+      resourceId: rows[0].id,
+      afterState: rows[0],
+      req,
+    });
+
+    res.status(201).json(rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

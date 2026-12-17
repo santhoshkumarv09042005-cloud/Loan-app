@@ -86,19 +86,46 @@ export async function initDatabase() {
     await activePool.query(schemaSql);
     await runMigrations(activePool, dbEngine === 'postgres' ? 'postgres' : 'memory');
 
-    // Ensure employees permissions exist and are granted to business_owner roles
+    // Ensure Phase 1 & Phase 2 permissions exist and are granted to system roles
     await activePool.query(`
       INSERT INTO permissions (module, action, description) VALUES
         ('employees', 'view', 'View staff and user accounts'),
-        ('employees', 'create', 'Provision new staff and user accounts')
+        ('employees', 'create', 'Provision new staff and user accounts'),
+        ('loan_products', 'view', 'View loan product templates'),
+        ('loan_products', 'create', 'Create loan product templates'),
+        ('loan_products', 'edit', 'Update loan product templates'),
+        ('loans', 'edit', 'Edit draft loans and advance pipeline stages')
       ON CONFLICT (module, action) DO NOTHING
     `);
     await activePool.query(`
       INSERT INTO role_permissions (role_id, permission_id)
       SELECT r.id, p.id
       FROM roles r
-      JOIN permissions p ON p.module = 'employees' AND p.action IN ('view', 'create')
+      JOIN permissions p ON (
+        (p.module = 'employees' AND p.action IN ('view', 'create'))
+        OR (p.module = 'loan_products' AND p.action IN ('view', 'create', 'edit'))
+        OR (p.module = 'loans' AND p.action = 'edit')
+      )
       WHERE r.slug = 'business_owner'
+      ON CONFLICT (role_id, permission_id) DO NOTHING
+    `);
+    await activePool.query(`
+      INSERT INTO role_permissions (role_id, permission_id)
+      SELECT r.id, p.id
+      FROM roles r
+      JOIN permissions p ON (
+        (p.module = 'loan_products' AND p.action = 'view')
+        OR (p.module = 'loans' AND p.action = 'edit')
+      )
+      WHERE r.slug IN ('branch_manager', 'loan_officer')
+      ON CONFLICT (role_id, permission_id) DO NOTHING
+    `);
+    await activePool.query(`
+      INSERT INTO role_permissions (role_id, permission_id)
+      SELECT r.id, p.id
+      FROM roles r
+      JOIN permissions p ON (p.module = 'loan_products' AND p.action = 'view')
+      WHERE r.slug IN ('collection_agent', 'auditor')
       ON CONFLICT (role_id, permission_id) DO NOTHING
     `);
 
@@ -157,7 +184,9 @@ export async function seedOrganizationRoles(pool, organizationId) {
         ['customers', 'edit'],
         ['loans', 'view'],
         ['loans', 'create'],
+        ['loans', 'edit'],
         ['loans', 'approve'],
+        ['loan_products', 'view'],
         ['payments', 'view'],
         ['payments', 'create'],
         ['communications', 'view'],
@@ -182,6 +211,8 @@ export async function seedOrganizationRoles(pool, organizationId) {
         ['customers', 'edit'],
         ['loans', 'view'],
         ['loans', 'create'],
+        ['loans', 'edit'],
+        ['loan_products', 'view'],
         ['payments', 'view'],
         ['payments', 'create'],
         ['communications', 'view'],
@@ -201,6 +232,7 @@ export async function seedOrganizationRoles(pool, organizationId) {
         ['dashboard', 'view'],
         ['customers', 'view'],
         ['loans', 'view'],
+        ['loan_products', 'view'],
         ['payments', 'view'],
         ['payments', 'create'],
         ['communications', 'view'],
@@ -218,6 +250,7 @@ export async function seedOrganizationRoles(pool, organizationId) {
         ['dashboard', 'view'],
         ['customers', 'view'],
         ['loans', 'view'],
+        ['loan_products', 'view'],
         ['payments', 'view'],
         ['communications', 'view'],
         ['reports', 'view'],
@@ -257,6 +290,127 @@ export async function seedOrganizationRoles(pool, organizationId) {
   return createdRoles;
 }
 
+export async function seedDefaultLoanProducts(pool, organizationId) {
+  const templates = [
+    {
+      name: 'Daily Collection Loan',
+      code: 'DAILY-100',
+      product_type: 'daily_collection',
+      min_principal: 5000,
+      max_principal: 200000,
+      default_interest_rate: 18,
+      interest_method: 'flat',
+      repayment_frequency: 'daily',
+      min_tenure: 30,
+      max_tenure: 180,
+      processing_fee_type: 'percent',
+      processing_fee_value: 2,
+      grace_period_days: 1,
+      late_penalty_rate: 2,
+      rounding_rule: 'nearest_rupee',
+    },
+    {
+      name: 'Weekly Collection Loan',
+      code: 'WEEKLY-52',
+      product_type: 'weekly_collection',
+      min_principal: 10000,
+      max_principal: 300000,
+      default_interest_rate: 20,
+      interest_method: 'flat',
+      repayment_frequency: 'weekly',
+      min_tenure: 12,
+      max_tenure: 52,
+      processing_fee_type: 'percent',
+      processing_fee_value: 1.5,
+      grace_period_days: 2,
+      late_penalty_rate: 2,
+      rounding_rule: 'nearest_rupee',
+    },
+    {
+      name: 'Monthly EMI Loan',
+      code: 'MONTHLY-EMI',
+      product_type: 'monthly_emi',
+      min_principal: 25000,
+      max_principal: 2500000,
+      default_interest_rate: 18,
+      interest_method: 'reducing',
+      repayment_frequency: 'monthly',
+      min_tenure: 3,
+      max_tenure: 60,
+      processing_fee_type: 'percent',
+      processing_fee_value: 1,
+      grace_period_days: 3,
+      late_penalty_rate: 2,
+      rounding_rule: 'exact_paise',
+    },
+    {
+      name: 'Monthly Interest Loan',
+      code: 'MONTHLY-INT',
+      product_type: 'monthly_interest',
+      min_principal: 50000,
+      max_principal: 2000000,
+      default_interest_rate: 18,
+      interest_method: 'flat',
+      repayment_frequency: 'monthly',
+      min_tenure: 3,
+      max_tenure: 36,
+      processing_fee_type: 'flat',
+      processing_fee_value: 1000,
+      grace_period_days: 5,
+      late_penalty_rate: 1.5,
+      rounding_rule: 'nearest_rupee',
+    },
+    {
+      name: 'Business Working Capital',
+      code: 'BIZ-WC',
+      product_type: 'business',
+      min_principal: 50000,
+      max_principal: 5000000,
+      default_interest_rate: 16,
+      interest_method: 'reducing',
+      repayment_frequency: 'monthly',
+      min_tenure: 6,
+      max_tenure: 48,
+      processing_fee_type: 'percent',
+      processing_fee_value: 1.25,
+      grace_period_days: 3,
+      late_penalty_rate: 2,
+      rounding_rule: 'nearest_rupee',
+    },
+  ];
+
+  const created = [];
+  for (const t of templates) {
+    const res = await pool.query(
+      `INSERT INTO loan_products
+       (organization_id, name, code, product_type, min_principal, max_principal, default_interest_rate, interest_method, repayment_frequency, min_tenure, max_tenure, processing_fee_type, processing_fee_value, grace_period_days, late_penalty_rate, rounding_rule)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+       ON CONFLICT (organization_id, code) DO NOTHING
+       RETURNING *`,
+      [
+        organizationId,
+        t.name,
+        t.code,
+        t.product_type,
+        t.min_principal,
+        t.max_principal,
+        t.default_interest_rate,
+        t.interest_method,
+        t.repayment_frequency,
+        t.min_tenure,
+        t.max_tenure,
+        t.processing_fee_type,
+        t.processing_fee_value,
+        t.grace_period_days,
+        t.late_penalty_rate,
+        t.rounding_rule,
+      ]
+    );
+    if (res.rows[0]) created.push(res.rows[0]);
+  }
+  return created;
+}
+
 async function seedDatabase(pool) {
   console.log('[DB] Seeding FinancePro sample portfolio...');
   const passwordHash = await bcrypt.hash('Finance@123', 10);
@@ -272,6 +426,7 @@ async function seedDatabase(pool) {
   const branchId = branchRes.rows[0].id;
 
   const roles = await seedOrganizationRoles(pool, orgId);
+  await seedDefaultLoanProducts(pool, orgId);
 
   const userRes = await pool.query(
     `INSERT INTO users (organization_id, branch_id, name, email, password_hash, role, branch_name, preferred_lang)
