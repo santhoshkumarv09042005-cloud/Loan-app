@@ -1783,6 +1783,10 @@ html, body {
   .auth-aside { display: none; }
 }
 
+.theme-toggle-round {
+  border-radius: var(--radius-full);
+}
+
 .show-mobile {
   display: none;
 }
@@ -1830,7 +1834,11 @@ html, body {
     padding: var(--space-4);
     padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
   }
-  .show-mobile {
+  .theme-toggle-round {
+  border-radius: var(--radius-full);
+}
+
+.show-mobile {
     display: inline;
   }
   .mobile-fab-wrap {
