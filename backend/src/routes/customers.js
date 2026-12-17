@@ -1,5 +1,5 @@
 import express from 'express';
-import { query } from '../db/index.js';
+import { query, getPool } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
 import { writeAuditLog } from '../utils/audit.js';
@@ -556,6 +556,91 @@ router.post('/:id/verifications', authenticateToken, requirePermission('customer
     });
 
     res.status(201).json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Safe Customer Delete (allowed ONLY when customer has zero loans and zero payments)
+router.delete('/:id', authenticateToken, requirePermission('customers', 'delete'), async (req, res) => {
+  try {
+    const customerId = Number(req.params.id);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: '',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+
+    const custRes = await query(
+      `SELECT * FROM customers WHERE id = $1 AND ${scope.clause}`,
+      [customerId, ...scope.params]
+    );
+    const targetCustomer = custRes.rows[0];
+    if (!targetCustomer) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+
+    const histRes = await query(
+      `SELECT
+        (SELECT COUNT(*)::int FROM loans WHERE customer_id = $1 AND organization_id = $2) AS loan_count,
+        (SELECT COUNT(*)::int FROM payments WHERE customer_id = $1 AND organization_id = $2) AS payment_count`,
+      [customerId, req.auth.organizationId]
+    );
+    const hist = histRes.rows[0];
+    if (Number(hist.loan_count || 0) > 0 || Number(hist.payment_count || 0) > 0) {
+      return res.status(409).json({
+        error: 'Customer has existing loan/payment history and cannot be deleted.',
+        code: 'HAS_HISTORY',
+      });
+    }
+
+    const pool = await getPool();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM customer_verifications WHERE customer_id = $1 AND organization_id = $2', [
+        customerId,
+        req.auth.organizationId,
+      ]);
+      await client.query('DELETE FROM customer_relationships WHERE customer_id = $1 AND organization_id = $2', [
+        customerId,
+        req.auth.organizationId,
+      ]);
+      await client.query('DELETE FROM communications WHERE customer_id = $1 AND organization_id = $2', [
+        customerId,
+        req.auth.organizationId,
+      ]);
+      await client.query('DELETE FROM customers WHERE id = $1 AND organization_id = $2', [
+        customerId,
+        req.auth.organizationId,
+      ]);
+      await writeAuditLog(client, {
+        organizationId: req.auth.organizationId,
+        actorUserId: req.auth.userId,
+        action: 'customer.deleted',
+        resourceType: 'customer',
+        resourceId: customerId,
+        reason: 'Hard-deleted zero-history customer record',
+        beforeState: {
+          id: targetCustomer.id,
+          customer_code: targetCustomer.customer_code,
+          full_name: targetCustomer.full_name,
+          phone: targetCustomer.phone,
+        },
+        req,
+      });
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    res.json({ deleted: true, id: customerId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

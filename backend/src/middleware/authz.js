@@ -14,13 +14,16 @@ const SCOPE_RANK = {
  */
 export async function loadAuthContext(userId) {
   const userRes = await query(
-    `SELECT id, organization_id, branch_id, region_name, name, email, role, branch_name, preferred_lang
+    `SELECT id, organization_id, branch_id, region_name, name, email, role, branch_name, preferred_lang, is_active
      FROM users
      WHERE id = $1`,
     [userId]
   );
   const user = userRes.rows[0];
   if (!user) return null;
+  if (user.is_active === false) {
+    return { deactivated: true, userId: user.id };
+  }
 
   // Load active (non-expired) role assignments for this user within their organization
   const rolesRes = await query(

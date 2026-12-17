@@ -96,6 +96,9 @@ export async function initDatabase() {
       INSERT INTO permissions (module, action, description) VALUES
         ('employees', 'view', 'View staff and user accounts'),
         ('employees', 'create', 'Provision new staff and user accounts'),
+        ('employees', 'update', 'Activate or deactivate staff accounts'),
+        ('employees', 'delete', 'Delete zero-activity staff accounts'),
+        ('customers', 'delete', 'Delete zero-history customer records'),
         ('loan_products', 'view', 'View loan product templates'),
         ('loan_products', 'create', 'Create loan product templates'),
         ('loan_products', 'edit', 'Update loan product templates'),
@@ -107,7 +110,8 @@ export async function initDatabase() {
       SELECT r.id, p.id
       FROM roles r
       JOIN permissions p ON (
-        (p.module = 'employees' AND p.action IN ('view', 'create'))
+        (p.module = 'employees' AND p.action IN ('view', 'create', 'update', 'delete'))
+        OR (p.module = 'customers' AND p.action = 'delete')
         OR (p.module = 'loan_products' AND p.action IN ('view', 'create', 'edit'))
         OR (p.module = 'loans' AND p.action = 'edit')
       )

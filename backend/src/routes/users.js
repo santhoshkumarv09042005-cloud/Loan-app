@@ -1,6 +1,6 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import { query } from '../db/index.js';
+import { query, getPool } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/authz.js';
 import { writeAuditLog } from '../utils/audit.js';
@@ -14,12 +14,16 @@ function isSuperAdmin(auth) {
   return SUPER_ADMIN_ROLES.includes(auth?.user?.role) || SUPER_ADMIN_ROLES.includes(auth?.roleSlug);
 }
 
+function isAdminUser(auth) {
+  return isSuperAdmin(auth) || auth?.user?.role === 'business_owner' || auth?.roleSlug === 'business_owner';
+}
+
 router.get('/', authenticateToken, requirePermission('employees', 'view'), async (req, res) => {
   try {
     const orgId = req.auth.organizationId;
     const [usersRes, rolesRes, branchesRes] = await Promise.all([
       query(
-        `SELECT u.id, u.name, u.email, u.role, u.branch_id, u.branch_name, u.created_at,
+        `SELECT u.id, u.name, u.email, u.role, u.branch_id, u.branch_name, u.is_active, u.created_at,
                 r.slug AS role_slug, r.name AS role_name, r.record_scope
          FROM users u
          LEFT JOIN user_roles ur ON ur.user_id = u.id AND ur.organization_id = u.organization_id
@@ -168,6 +172,142 @@ router.post('/', authenticateToken, requirePermission('employees', 'create'), as
         branch: resolvedBranchName,
       },
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Toggle user active/deactivated status (Soft Delete / Reactivate)
+router.patch('/:id/status', authenticateToken, requirePermission('employees', 'update'), async (req, res) => {
+  try {
+    if (!isAdminUser(req.auth)) {
+      return res.status(403).json({ error: 'Only Super Admin or Business Owner can change user status' });
+    }
+    const targetId = Number(req.params.id);
+    if (targetId === req.auth.userId) {
+      return res.status(400).json({ error: 'You cannot deactivate your own account' });
+    }
+    const { is_active, reason = '' } = req.body;
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ error: 'is_active boolean is required' });
+    }
+
+    const existingRes = await query(
+      `SELECT id, organization_id, name, email, role, is_active
+       FROM users WHERE id = $1 AND organization_id = $2`,
+      [targetId, req.auth.organizationId]
+    );
+    const targetUser = existingRes.rows[0];
+    if (!targetUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!isSuperAdmin(req.auth) && SUPER_ADMIN_ROLES.includes(targetUser.role)) {
+      return res.status(403).json({ error: 'Business Owners cannot modify a Super Admin account' });
+    }
+
+    const { rows } = await query(
+      `UPDATE users SET is_active = $1 WHERE id = $2 AND organization_id = $3
+       RETURNING id, organization_id, branch_id, name, email, role, branch_name, is_active, created_at`,
+      [is_active, targetId, req.auth.organizationId]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: is_active ? 'user.reactivated' : 'user.deactivated',
+      resourceType: 'user',
+      resourceId: targetId,
+      reason: reason || (is_active ? 'Reactivated staff account' : 'Deactivated staff account'),
+      beforeState: { is_active: targetUser.is_active },
+      afterState: { is_active },
+      req,
+    });
+
+    res.json({ user: rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Safe Hard Delete (allowed ONLY when user has zero operational history)
+router.delete('/:id', authenticateToken, requirePermission('employees', 'delete'), async (req, res) => {
+  try {
+    if (!isAdminUser(req.auth)) {
+      return res.status(403).json({ error: 'Only Super Admin or Business Owner can delete user accounts' });
+    }
+    const targetId = Number(req.params.id);
+    if (targetId === req.auth.userId) {
+      return res.status(400).json({ error: 'You cannot delete your own account' });
+    }
+
+    const existingRes = await query(
+      `SELECT id, organization_id, name, email, role, is_active
+       FROM users WHERE id = $1 AND organization_id = $2`,
+      [targetId, req.auth.organizationId]
+    );
+    const targetUser = existingRes.rows[0];
+    if (!targetUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!isSuperAdmin(req.auth) && SUPER_ADMIN_ROLES.includes(targetUser.role)) {
+      return res.status(403).json({ error: 'Business Owners cannot delete a Super Admin account' });
+    }
+
+    const activityRes = await query(
+      `SELECT
+        (SELECT COUNT(*)::int FROM loans WHERE organization_id = $2 AND (created_by = $1 OR approved_by = $1 OR assigned_to = $1)) AS loan_refs,
+        (SELECT COUNT(*)::int FROM payments WHERE organization_id = $2 AND recorded_by = $1) AS payment_refs,
+        (SELECT COUNT(*)::int FROM customer_verifications WHERE organization_id = $2 AND verified_by = $1) AS verification_refs,
+        (SELECT COUNT(*)::int FROM customers WHERE organization_id = $2 AND (created_by = $1 OR assigned_to = $1)) AS customer_refs,
+        (SELECT COUNT(*)::int FROM audit_logs WHERE organization_id = $2 AND actor_user_id = $1) AS audit_refs`,
+      [targetId, req.auth.organizationId]
+    );
+    const act = activityRes.rows[0];
+    const totalActivity =
+      Number(act.loan_refs || 0) +
+      Number(act.payment_refs || 0) +
+      Number(act.verification_refs || 0) +
+      Number(act.customer_refs || 0) +
+      Number(act.audit_refs || 0);
+
+    if (totalActivity > 0) {
+      return res.status(409).json({
+        error: 'User has operational history and cannot be permanently deleted. Deactivate the account instead.',
+        code: 'HAS_ACTIVITY',
+      });
+    }
+
+    const pool = await getPool();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM user_roles WHERE user_id = $1 AND organization_id = $2', [
+        targetId,
+        req.auth.organizationId,
+      ]);
+      await client.query('DELETE FROM users WHERE id = $1 AND organization_id = $2', [
+        targetId,
+        req.auth.organizationId,
+      ]);
+      await writeAuditLog(client, {
+        organizationId: req.auth.organizationId,
+        actorUserId: req.auth.userId,
+        action: 'user.deleted',
+        resourceType: 'user',
+        resourceId: targetId,
+        reason: 'Hard-deleted zero-activity user account',
+        beforeState: { id: targetUser.id, email: targetUser.email, role: targetUser.role },
+        req,
+      });
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    res.json({ deleted: true, id: targetId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

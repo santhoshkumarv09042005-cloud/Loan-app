@@ -15,6 +15,9 @@ export async function authenticateToken(req, res, next) {
     if (!auth) {
       return res.status(401).json({ error: 'User no longer exists' });
     }
+    if (auth.deactivated) {
+      return res.status(403).json({ error: 'Account is deactivated. Contact your administrator.' });
+    }
     req.auth = auth;
     req.user = {
       id: auth.userId,

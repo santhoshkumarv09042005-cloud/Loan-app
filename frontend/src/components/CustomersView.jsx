@@ -1,17 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox } from 'lucide-react';
+import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Skeleton, EmptyState, ProgressBar, Money } from './ui';
 
 export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
-  const { can } = useWorkspace();
+  const { can, user } = useWorkspace();
   const t = translations[lang];
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  const canDeleteCustomer =
+    can('customers', 'delete') &&
+    ['super_admin', 'platform_super_admin', 'business_owner'].includes(user?.role);
 
   useEffect(() => {
     loadCustomers();
@@ -30,6 +37,22 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   async function openDetail(id) {
     const data = await apiFetch(`/customers/${id}`);
     setDetail(data);
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await apiFetch(`/customers/${deleteTarget.id}`, { method: 'DELETE' });
+      if (detail?.customer?.id === deleteTarget.id) setDetail(null);
+      setDeleteTarget(null);
+      await loadCustomers();
+    } catch (err) {
+      setDeleteError(err.message);
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -186,7 +209,23 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
                     : `${detail.customer.trust_score}/100`}
                 </div>
               </div>
-              <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setDetail(null)}><X size={16} /></button>
+              <div className="row row-gap-2">
+                {canDeleteCustomer && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={() => {
+                      setDeleteTarget(detail.customer);
+                      setDeleteError('');
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    {lang === 'ta' ? 'நீக்கு' : 'Delete'}
+                  </button>
+                )}
+                <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setDetail(null)}><X size={16} /></button>
+              </div>
             </div>
 
             <h3 className="text-lg" style={{ margin: '12px 0 8px' }}>
@@ -231,6 +270,45 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
                 </div>
               ))}
               {detail.communications.length === 0 && <div className="muted text-sm">{lang === 'ta' ? 'தொடர்புகள் இல்லை.' : 'No communications logged yet.'}</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Customer Confirmation Modal */}
+      {deleteTarget && (
+        <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title tamil-text">
+                  {lang === 'ta' ? 'வாடிக்கையாளரை நீக்கவா?' : 'Delete Customer?'}
+                </h2>
+                <div className="modal-subtitle">{deleteTarget.full_name} ({deleteTarget.customer_code})</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setDeleteTarget(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-sm muted tamil-text" style={{ marginBottom: 14 }}>
+              {lang === 'ta'
+                ? 'கடன்கள் மற்றும் வசூல் வரலாறு இல்லாத வாடிக்கையாளர்கள் மட்டுமே நிரந்தரமாக நீக்கப்படுவார்கள்.'
+                : 'Only customers with zero loan and payment history can be permanently deleted.'}
+            </p>
+            {deleteError && (
+              <div className="alert alert-danger" style={{ marginBottom: 14 }}>
+                <AlertTriangle size={16} />
+                <span>{deleteError}</span>
+              </div>
+            )}
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+                {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+              </button>
+              <button type="button" className="btn btn-danger" onClick={handleConfirmDelete} disabled={deleting}>
+                <Trash2 size={15} />
+                {deleting ? (lang === 'ta' ? 'நீக்குகிறது...' : 'Deleting...') : (lang === 'ta' ? 'நிரந்தரமாக நீக்கு' : 'Delete Customer')}
+              </button>
             </div>
           </div>
         </div>

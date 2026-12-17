@@ -361,4 +361,111 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     assert.equal(created.data.kyc_verified, false);
     assert.equal(created.data.trust_score, null);
   });
+
+  it('enforces safe hard-delete (zero activity only) and deactivation for users and customers', async () => {
+    const org = await createOrgWithUsers('SafeDelete Org');
+
+    // 1. Provision a brand-new user with zero operational history -> hard delete succeeds (200)
+    const freshUserRes = await api('/api/users', {
+      method: 'POST',
+      token: org.owner.token,
+      body: {
+        name: 'Temp Agent',
+        email: `temp.${Date.now()}@safedelete.in`,
+        password: 'Password@123',
+        role_slug: 'collection_agent',
+        branch_id: org.branchId,
+      },
+    });
+    assert.equal(freshUserRes.status, 201);
+    const freshUserId = freshUserRes.data.user.id;
+
+    const delFreshUser = await api(`/api/users/${freshUserId}`, {
+      method: 'DELETE',
+      token: org.owner.token,
+    });
+    assert.equal(delFreshUser.status, 200);
+    assert.equal(delFreshUser.data.deleted, true);
+
+    // 2. Provision a second user, log them in (creates audit_logs activity) -> hard delete returns 409, deactivate blocks login (403)
+    const activeEmail = `active.${Date.now()}@safedelete.in`;
+    const activeUserRes = await api('/api/users', {
+      method: 'POST',
+      token: org.owner.token,
+      body: {
+        name: 'Active Agent',
+        email: activeEmail,
+        password: 'Password@123',
+        role_slug: 'collection_agent',
+        branch_id: org.branchId,
+      },
+    });
+    assert.equal(activeUserRes.status, 201);
+    const activeUserId = activeUserRes.data.user.id;
+
+    const agentLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: activeEmail, password: 'Password@123' },
+    });
+    assert.equal(agentLogin.status, 200);
+
+    const delActiveUser = await api(`/api/users/${activeUserId}`, {
+      method: 'DELETE',
+      token: org.owner.token,
+    });
+    assert.equal(delActiveUser.status, 409);
+
+    const deactivate = await api(`/api/users/${activeUserId}/status`, {
+      method: 'PATCH',
+      token: org.owner.token,
+      body: { is_active: false },
+    });
+    assert.equal(deactivate.status, 200);
+    assert.equal(deactivate.data.user.is_active, false);
+
+    // Deactivated user cannot log in (403) and existing JWT is rejected (403)
+    const blockedLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: activeEmail, password: 'Password@123' },
+    });
+    assert.equal(blockedLogin.status, 403);
+
+    const blockedJwt = await api('/api/me/workspace', { token: agentLogin.data.token });
+    assert.equal(blockedJwt.status, 403);
+
+    // 3. Zero-loan customer can be deleted (200); customer with a loan returns 409
+    const dummyCust = await api('/api/customers', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { full_name: 'Dummy Test', phone: '9876500001' },
+    });
+    assert.equal(dummyCust.status, 201);
+
+    const delDummyCust = await api(`/api/customers/${dummyCust.data.id}`, {
+      method: 'DELETE',
+      token: org.owner.token,
+    });
+    assert.equal(delDummyCust.status, 200);
+    assert.equal(delDummyCust.data.deleted, true);
+
+    const loanCust = await api('/api/customers', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { full_name: 'Loan Borrower', phone: '9876500002' },
+    });
+    assert.equal(loanCust.status, 201);
+
+    const loanRes = await api('/api/loans', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { customer_id: loanCust.data.id, principal_amount: 50000, tenure_months: 6 },
+    });
+    assert.equal(loanRes.status, 201);
+
+    const delLoanCust = await api(`/api/customers/${loanCust.data.id}`, {
+      method: 'DELETE',
+      token: org.owner.token,
+    });
+    assert.equal(delLoanCust.status, 409);
+  });
 });

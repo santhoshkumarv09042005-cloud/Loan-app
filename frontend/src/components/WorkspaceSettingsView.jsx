@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, ShieldCheck, CheckCircle2, AlertTriangle, Info, Lock, UserPlus, Copy, Check } from 'lucide-react';
+import { Settings, ShieldCheck, CheckCircle2, AlertTriangle, Info, Lock, UserPlus, Copy, Check, Trash2, UserX, UserCheck, X } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { formatINR } from '../i18n/translations';
@@ -89,7 +89,7 @@ const ALL_MODULES = [
 ];
 
 export default function WorkspaceSettingsView({ lang = 'en' }) {
-  const { organization, operatingMode, enabledModules, recordScope, approvalLimit, can, refreshWorkspace } =
+  const { user, organization, operatingMode, enabledModules, recordScope, approvalLimit, can, refreshWorkspace } =
     useWorkspace();
 
   const [selectedMode, setSelectedMode] = useState(operatingMode);
@@ -104,8 +104,13 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
   }, [operatingMode, enabledModules]);
 
   const canConfigure = can('settings', 'configure');
+  const canViewUsers = can('employees', 'view');
   const canCreateUsers = can('employees', 'create');
+  const canUpdateUsers = can('employees', 'update');
+  const canDeleteUsers = can('employees', 'delete');
+  const isAdmin = ['super_admin', 'platform_super_admin', 'business_owner'].includes(user?.role);
 
+  const [staffUsers, setStaffUsers] = useState([]);
   const [roles, setRoles] = useState([]);
   const [branches, setBranches] = useState([]);
   const [staffName, setStaffName] = useState('');
@@ -117,22 +122,32 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
   const [userError, setUserError] = useState(null);
   const [provisionedCreds, setProvisionedCreds] = useState(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
+  const [deleteTargetUser, setDeleteTargetUser] = useState(null);
+  const [deleteUserError, setDeleteUserError] = useState(null);
+  const [deleteUserConflict, setDeleteUserConflict] = useState(false);
+  const [userActionBusy, setUserActionBusy] = useState(false);
+
+  async function loadStaffDirectory() {
+    if (!canViewUsers && !canCreateUsers) return;
+    try {
+      const res = await apiFetch('/users');
+      setStaffUsers(res.users || []);
+      setRoles(res.roles || []);
+      setBranches(res.branches || []);
+      if (res.branches?.[0] && !staffBranchId) setStaffBranchId(String(res.branches[0].id));
+      if (res.roles?.some((r) => r.slug === 'collection_agent')) {
+        setStaffRole((prev) => prev || 'collection_agent');
+      } else if (res.roles?.[0]) {
+        setStaffRole((prev) => prev || res.roles[0].slug);
+      }
+    } catch {
+      // Handled gracefully
+    }
+  }
 
   useEffect(() => {
-    if (!canCreateUsers) return;
-    apiFetch('/users')
-      .then((res) => {
-        setRoles(res.roles || []);
-        setBranches(res.branches || []);
-        if (res.branches?.[0]) setStaffBranchId(String(res.branches[0].id));
-        if (res.roles?.some((r) => r.slug === 'collection_agent')) {
-          setStaffRole('collection_agent');
-        } else if (res.roles?.[0]) {
-          setStaffRole(res.roles[0].slug);
-        }
-      })
-      .catch(() => {});
-  }, [canCreateUsers]);
+    loadStaffDirectory();
+  }, [canViewUsers, canCreateUsers]);
 
   async function handleCreateUser(e) {
     e.preventDefault();
@@ -154,10 +169,51 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
       setStaffName('');
       setStaffEmail('');
       setStaffPassword('');
+      await loadStaffDirectory();
     } catch (err) {
       setUserError(err.message);
     } finally {
       setCreatingUser(false);
+    }
+  }
+
+  async function handleToggleUserStatus(targetUser, nextActive) {
+    setUserActionBusy(true);
+    setUserError(null);
+    try {
+      await apiFetch(`/users/${targetUser.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      await loadStaffDirectory();
+      if (deleteTargetUser?.id === targetUser.id) {
+        setDeleteTargetUser(null);
+        setDeleteUserError(null);
+        setDeleteUserConflict(false);
+      }
+    } catch (err) {
+      setUserError(err.message);
+    } finally {
+      setUserActionBusy(false);
+    }
+  }
+
+  async function handleConfirmDeleteUser() {
+    if (!deleteTargetUser) return;
+    setUserActionBusy(true);
+    setDeleteUserError(null);
+    setDeleteUserConflict(false);
+    try {
+      await apiFetch(`/users/${deleteTargetUser.id}`, { method: 'DELETE' });
+      setDeleteTargetUser(null);
+      await loadStaffDirectory();
+    } catch (err) {
+      setDeleteUserError(err.message);
+      if (err.message?.toLowerCase().includes('operational history') || err.message?.toLowerCase().includes('deactivate')) {
+        setDeleteUserConflict(true);
+      }
+    } finally {
+      setUserActionBusy(false);
     }
   }
 
@@ -482,6 +538,146 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
               </button>
             </div>
           </form>
+
+          {staffUsers.length > 0 && (
+            <div style={{ marginTop: 24, paddingTop: 20, borderTop: '1px solid var(--border-inner)' }}>
+              <div className="row row-between" style={{ marginBottom: 12 }}>
+                <h3 className="text-md font-semibold tamil-text">
+                  {lang === 'ta' ? 'பணியாளர் பட்டியல்' : 'Staff Accounts'} ({staffUsers.length})
+                </h3>
+              </div>
+              <div className="table-wrap" style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>{lang === 'ta' ? 'பெயர்' : 'Staff Member'}</th>
+                      <th>{lang === 'ta' ? 'பங்கு' : 'Role'}</th>
+                      <th>{lang === 'ta' ? 'கிளை' : 'Branch'}</th>
+                      <th>{lang === 'ta' ? 'நிலை' : 'Status'}</th>
+                      {isAdmin && <th>{lang === 'ta' ? 'செயல்கள்' : 'Actions'}</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {staffUsers.map((u) => {
+                      const isSelf = u.id === user?.id;
+                      const active = u.is_active !== false;
+                      return (
+                        <tr key={u.id}>
+                          <td>
+                            <div className="cell-strong">{u.name}</div>
+                            <div className="cell-sub">{u.email}</div>
+                          </td>
+                          <td>
+                            <span className="pill-meta">{u.role_name || u.role}</span>
+                          </td>
+                          <td className="muted">{u.branch_name || '—'}</td>
+                          <td>
+                            <span className={`badge badge-dot ${active ? 'badge-active' : 'badge-overdue'}`}>
+                              {active ? (lang === 'ta' ? 'செயலில்' : 'Active') : (lang === 'ta' ? 'முடக்கப்பட்டது' : 'Deactivated')}
+                            </span>
+                          </td>
+                          {isAdmin && (
+                            <td>
+                              {isSelf ? (
+                                <span className="pill-meta">{lang === 'ta' ? 'நீங்கள்' : 'You'}</span>
+                              ) : (
+                                <div className="row row-gap-2" style={{ whiteSpace: 'nowrap' }}>
+                                  {canUpdateUsers && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-xs btn-secondary"
+                                      disabled={userActionBusy}
+                                      onClick={() => handleToggleUserStatus(u, !active)}
+                                    >
+                                      {active ? <UserX size={13} /> : <UserCheck size={13} />}
+                                      {active
+                                        ? (lang === 'ta' ? 'முடக்கு' : 'Deactivate')
+                                        : (lang === 'ta' ? 'செயல்படுத்து' : 'Reactivate')}
+                                    </button>
+                                  )}
+                                  {canDeleteUsers && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-xs btn-secondary"
+                                      style={{ color: 'var(--danger)' }}
+                                      disabled={userActionBusy}
+                                      onClick={() => {
+                                        setDeleteTargetUser(u);
+                                        setDeleteUserError(null);
+                                        setDeleteUserConflict(false);
+                                      }}
+                                    >
+                                      <Trash2 size={13} />
+                                      {lang === 'ta' ? 'நீக்கு' : 'Delete'}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {deleteTargetUser && (
+        <div className="modal-backdrop" onClick={() => setDeleteTargetUser(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title tamil-text">
+                  {lang === 'ta' ? 'பயனர் கணக்கை நீக்கவா?' : 'Delete Staff Account?'}
+                </h2>
+                <div className="modal-subtitle">{deleteTargetUser.name} ({deleteTargetUser.email})</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setDeleteTargetUser(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-sm muted tamil-text" style={{ marginBottom: 14 }}>
+              {lang === 'ta'
+                ? 'கடன், வசூல் அல்லது தணிக்கை வரலாறு இல்லாத கணக்குகள் மட்டுமே நிரந்தரமாக நீக்கப்படும்.'
+                : 'Permanent deletion is only allowed for accounts with zero loan, payment, verification, or audit history.'}
+            </p>
+            {deleteUserError && (
+              <div className="alert alert-danger" style={{ marginBottom: 14 }}>
+                <AlertTriangle size={16} />
+                <span>{deleteUserError}</span>
+              </div>
+            )}
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" onClick={() => setDeleteTargetUser(null)} disabled={userActionBusy}>
+                {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+              </button>
+              {deleteUserConflict ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={userActionBusy}
+                  onClick={() => handleToggleUserStatus(deleteTargetUser, false)}
+                >
+                  <UserX size={15} />
+                  {lang === 'ta' ? 'அதற்குப் பதிலாக முடக்கு' : 'Deactivate Instead'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={userActionBusy}
+                  onClick={handleConfirmDeleteUser}
+                >
+                  <Trash2 size={15} />
+                  {lang === 'ta' ? 'நிரந்தரமாக நீக்கு' : 'Delete Permanently'}
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>
