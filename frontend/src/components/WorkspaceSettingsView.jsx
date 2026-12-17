@@ -49,7 +49,7 @@ const ALL_MODULES = [
   { id: 'settings', en: 'Settings', ta: 'அமைப்புகள்' },
 ];
 
-export default function WorkspaceSettingsView({ lang = 'en' }) {
+export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) {
   const { user, organization, operatingMode, enabledModules, recordScope, approvalLimit, can, refreshWorkspace } =
     useWorkspace();
 
@@ -396,6 +396,7 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
       )}
 
       {/* 1. Active Plan Summary (Read-Only) */}
+      {(section === 'all' || section === 'settings') && (
       <div className="card">
         <div className="row row-between row-wrap row-gap-3" style={{ marginBottom: 12 }}>
           <div>
@@ -443,9 +444,10 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
           </span>
         </div>
       </div>
+      )}
 
       {/* 2. Super Admin Only: Organizations & Business Owner Provisioning */}
-      {isSuperAdminUser && (
+      {isSuperAdminUser && (section === 'all' || section === 'organizations') && (
         <div className="card">
           <div className="card-header">
             <div>
@@ -541,7 +543,7 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
       )}
 
       {/* 3. Organization Profile (Business Owner & Super Admin) */}
-      {isOwnerOrSuper && (
+      {isOwnerOrSuper && (section === 'all' || section === 'settings') && (
         <div className="card">
           <div className="card-header">
             <div>
@@ -585,7 +587,7 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
       )}
 
       {/* 4. Role Approval Limits (Business Owner & Super Admin) */}
-      {isOwnerOrSuper && limitConfigurableRoles.length > 0 && (
+      {isOwnerOrSuper && limitConfigurableRoles.length > 0 && (section === 'all' || section === 'settings') && (
         <div className="card">
           <div className="card-header">
             <div>
@@ -645,7 +647,7 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
       )}
 
       {/* 5. Staff Provisioning & Directory */}
-      {(canCreateUsers || canViewUsers) && (
+      {(canCreateUsers || canViewUsers) && (section === 'all' || section === 'branches') && (
         <div className="card">
           <div className="card-header">
             <div>

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   IndianRupee,
   AlertTriangle,
@@ -9,7 +9,10 @@ import {
   TrendingUp,
   Activity,
   UserPlus,
+  ClipboardCheck,
+  ShieldAlert,
 } from 'lucide-react';
+import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { INR, Money, Skeleton, EmptyState, LineChart, DonutChart, Sparkline } from './ui';
@@ -23,8 +26,42 @@ export default function DashboardView({
   onOpenCreateLoan,
   onOpenAddCustomer,
 }) {
-  const { can, user, organization } = useWorkspace();
+  const { can, user, organization, approvalLimit } = useWorkspace();
   const t = translations[lang];
+  const roleSlug = user?.role || '';
+  const isAgent = roleSlug === 'collection_agent';
+  const isOfficer = roleSlug === 'loan_officer';
+  const isManager = roleSlug === 'branch_manager';
+  const isAuditor = roleSlug === 'auditor';
+
+  const [roleLoans, setRoleLoans] = useState([]);
+  const [pendingKycCustomers, setPendingKycCustomers] = useState([]);
+
+  useEffect(() => {
+    if (!isOfficer && !isManager) return;
+    apiFetch('/loans')
+      .then((rows) => setRoleLoans(Array.isArray(rows) ? rows : []))
+      .catch(() => {});
+    if (isOfficer) {
+      apiFetch('/customers')
+        .then((rows) =>
+          setPendingKycCustomers(
+            (Array.isArray(rows) ? rows : []).filter((c) => (c.kyc_status || 'pending') === 'pending')
+          )
+        )
+        .catch(() => {});
+    }
+  }, [isOfficer, isManager]);
+
+  const pendingApplications = useMemo(
+    () =>
+      roleLoans.filter((l) =>
+        ['enquiry', 'application', 'document_collection', 'verification', 'review'].includes(
+          l.pipeline_stage || l.status
+        )
+      ),
+    [roleLoans]
+  );
 
   const greetingText = useMemo(() => {
     const hour = new Date().getHours();
@@ -123,28 +160,194 @@ export default function DashboardView({
               : 'Here’s today’s lending & collection overview'}
           </p>
         </div>
-        {(can('customers', 'create') || can('payments', 'create') || can('loans', 'create')) && (
+        {!isAuditor && (can('customers', 'create') || can('payments', 'create') || (can('loans', 'create') && !isAgent)) && (
           <div className="page-actions">
-            {can('customers', 'create') && (
+            {can('customers', 'create') && !isAgent && (
               <button className="btn btn-secondary" onClick={onOpenAddCustomer}>
                 <UserPlus size={15} strokeWidth={1.7} />
                 {t.actions.addCustomer}
               </button>
             )}
             {can('payments', 'create') && (
-              <button className="btn btn-secondary" onClick={onOpenRecordPayment}>
+              <button className={isAgent ? 'btn btn-primary' : 'btn btn-secondary'} onClick={() => onOpenRecordPayment(null)}>
                 <IndianRupee size={15} strokeWidth={1.7} />
                 {t.actions.recordPayment}
               </button>
             )}
-            {can('loans', 'create') && (
+            {can('loans', 'create') && !isAgent && (
               <button className="btn btn-primary" onClick={onOpenCreateLoan}>
-                <span style={{ fontSize: 16, lineHeight: 0 }}>+</span> {t.actions.createLoan}
+                <span style={{ fontSize: 16, lineHeight: 0 }}>+</span>{' '}
+                {isOfficer ? (lang === 'ta' ? 'புதிய விண்ணப்பம்' : 'New Application') : t.actions.createLoan}
               </button>
             )}
           </div>
         )}
       </div>
+
+      {/* Role-Specific Priority Section: Collection Agent Route */}
+      {isAgent && (
+        <div className="col-12 card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title tamil-text">
+                <CalendarClock size={18} style={{ color: 'var(--primary)' }} />
+                {lang === 'ta' ? 'இன்றைய வசூல் வழித்தடம்' : "Today's Collection Route"}
+              </h3>
+              <div className="card-subtitle tamil-text">
+                {lang === 'ta'
+                  ? 'ஒதுக்கப்பட்ட நிலுவை மற்றும் இன்றைய தவணை கணக்குகள்.'
+                  : 'Assigned overdue & upcoming accounts ready for 1-tap collection.'}
+              </div>
+            </div>
+            <span className="pill-meta pill-meta-warning">{upcoming_dues.length} {lang === 'ta' ? 'கணக்குகள்' : 'accounts'}</span>
+          </div>
+          {upcoming_dues.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title={lang === 'ta' ? 'இன்று நிலுவைகள் இல்லை' : 'All assigned collections are up to date'}
+            />
+          ) : (
+            <div className="stack stack-gap-2">
+              {upcoming_dues.slice(0, 8).map((due) => (
+                <div key={due.id} className="list-item row row-between row-wrap row-gap-3">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cell-strong tamil-text">{due.customer_name}</div>
+                    <div className="cell-sub">
+                      {due.loan_number} • {due.customer_phone} • {String(due.due_date).slice(0, 10)}
+                    </div>
+                  </div>
+                  <div className="row row-gap-2 row-wrap">
+                    <Money amount={due.total_due} status={due.status} className="font-bold text-md" />
+                    {can('payments', 'create') && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => onOpenRecordPayment(due.loan_id)}
+                      >
+                        <IndianRupee size={14} />
+                        {lang === 'ta' ? 'வசூல் பதிவு' : 'Record Payment'}
+                      </button>
+                    )}
+                    {can('communications', 'create') && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => onOpenQuickReminder(due.loan_id)}
+                      >
+                        <MessageSquare size={14} />
+                        {lang === 'ta' ? 'நினைவூட்டல்' : 'Remind'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Role-Specific Priority Section: Loan Officer Originations & Pending KYC */}
+      {isOfficer && (
+        <>
+          <div className="col-6 card">
+            <div className="card-header">
+              <h3 className="card-title tamil-text">
+                <ClipboardCheck size={18} style={{ color: 'var(--primary)' }} />
+                {lang === 'ta' ? 'நிலுவை விண்ணப்பங்கள்' : 'Pending Applications'} ({pendingApplications.length})
+              </h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('loans')}>
+                {lang === 'ta' ? 'கடன்கள்' : 'Open Loans'} <ArrowUpRight size={14} />
+              </button>
+            </div>
+            {pendingApplications.length === 0 ? (
+              <EmptyState icon={CheckCircle2} title={lang === 'ta' ? 'நிலுவை விண்ணப்பங்கள் இல்லை' : 'No pending applications'} />
+            ) : (
+              <div className="stack stack-gap-2">
+                {pendingApplications.slice(0, 5).map((l) => (
+                  <div key={l.id} className="list-item row row-between row-gap-2">
+                    <div>
+                      <div className="cell-strong">{l.customer_name}</div>
+                      <div className="cell-sub">{l.loan_number} • {l.pipeline_stage || l.status}</div>
+                    </div>
+                    <Money amount={l.principal_amount} tone="outstanding" className="font-semibold" />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="col-6 card">
+            <div className="card-header">
+              <h3 className="card-title tamil-text">
+                <ShieldAlert size={18} style={{ color: 'var(--warning)' }} />
+                {lang === 'ta' ? 'KYC நிலுவை வாடிக்கையாளர்கள்' : 'Pending KYC Queue'} ({pendingKycCustomers.length})
+              </h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('customers')}>
+                {lang === 'ta' ? 'வாடிக்கையாளர்கள்' : 'Open Customers'} <ArrowUpRight size={14} />
+              </button>
+            </div>
+            {pendingKycCustomers.length === 0 ? (
+              <EmptyState icon={CheckCircle2} title={lang === 'ta' ? 'அனைத்து KYC சரிபார்க்கப்பட்டது' : 'All KYC checks completed'} />
+            ) : (
+              <div className="stack stack-gap-2">
+                {pendingKycCustomers.slice(0, 5).map((c) => (
+                  <div key={c.id} className="list-item row row-between row-gap-2">
+                    <div>
+                      <div className="cell-strong">{c.full_name}</div>
+                      <div className="cell-sub">{c.customer_code} • {c.phone}</div>
+                    </div>
+                    <span className="badge badge-dot badge-pending">{lang === 'ta' ? 'KYC நிலுவை' : 'Pending KYC'}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Role-Specific Priority Section: Branch Manager Pending Approvals */}
+      {isManager && (
+        <div className="col-12 card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title tamil-text">
+                <ClipboardCheck size={18} style={{ color: 'var(--primary)' }} />
+                {lang === 'ta' ? 'கிளை ஒப்புதல் நிலுவைகள்' : 'Pending Branch Approvals'} ({pendingApplications.length})
+              </h3>
+              <div className="card-subtitle tabular">
+                {lang === 'ta' ? 'உங்கள் ஒப்புதல் வரம்பு:' : 'Your approval limit:'} {formatINR(approvalLimit)}
+              </div>
+            </div>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('loans')}>
+              {lang === 'ta' ? 'கடன்கள்' : 'Review Queue'} <ArrowUpRight size={14} />
+            </button>
+          </div>
+          {pendingApplications.length === 0 ? (
+            <EmptyState icon={CheckCircle2} title={lang === 'ta' ? 'ஒப்புதல் நிலுவைகள் இல்லை' : 'No pending loan approvals'} />
+          ) : (
+            <div className="stack stack-gap-2">
+              {pendingApplications.slice(0, 5).map((l) => {
+                const exceedsLimit = Number(l.principal_amount || 0) > Number(approvalLimit || 0);
+                return (
+                  <div key={l.id} className="list-item row row-between row-wrap row-gap-2">
+                    <div>
+                      <div className="cell-strong">{l.customer_name}</div>
+                      <div className="cell-sub">{l.loan_number} • {l.pipeline_stage || l.status}</div>
+                    </div>
+                    <div className="row row-gap-2">
+                      {exceedsLimit && (
+                        <span className="badge badge-pending">
+                          {lang === 'ta' ? 'வரம்புக்கு மேல் — உரிமையாளருக்கு அனுப்புக' : 'Exceeds Limit — Escalate to Owner'}
+                        </span>
+                      )}
+                      <Money amount={l.principal_amount} tone="outstanding" className="font-semibold" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* KPI row */}
       <div className="col-3 card kpi-card">

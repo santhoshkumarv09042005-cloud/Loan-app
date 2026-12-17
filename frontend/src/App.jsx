@@ -44,6 +44,7 @@ import { Avatar, Breadcrumb } from './components/ui';
 
 const NAV_ICON_MAP = {
   dashboard: LayoutDashboard,
+  organizations: Building2,
   loans: FileSpreadsheet,
   customers: Users,
   payments: IndianRupee,
@@ -54,6 +55,23 @@ const NAV_ICON_MAP = {
   audit: Shield,
   settings: Settings,
 };
+
+const ROLE_NAV_ALLOWLIST = {
+  super_admin: ['organizations', 'audit', 'settings'],
+  business_owner: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
+  branch_manager: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches'],
+  loan_officer: ['dashboard', 'customers', 'loans', 'calculator'],
+  collection_agent: ['dashboard', 'customers', 'loans', 'payments', 'communications'],
+  auditor: ['dashboard', 'customers', 'loans', 'payments', 'reports', 'audit'],
+};
+
+function getEffectiveRole(user) {
+  if (!user) return '';
+  if (user.is_super_admin || ['platform_super_admin', 'super_admin'].includes(user.role)) {
+    return 'super_admin';
+  }
+  return user.role || '';
+}
 
 export default function App() {
   const {
@@ -123,24 +141,62 @@ export default function App() {
 
   const t = translations[lang];
   const overdueCount = dashboardData?.kpis?.overdue_loans || 0;
+  const effectiveRole = getEffectiveRole(user);
 
   const navItems = useMemo(() => {
-    return (navigation || []).map((item) => ({
-      id: item.id,
-      label: t.nav[item.id] || item.label,
-      icon: NAV_ICON_MAP[item.id] || LayoutDashboard,
-      badge: item.id === 'loans' && overdueCount > 0 ? overdueCount : null,
-    }));
-  }, [navigation, t.nav, overdueCount]);
+    if (!user) return [];
+    if (effectiveRole === 'super_admin') {
+      return [
+        {
+          id: 'organizations',
+          label: lang === 'ta' ? 'நிறுவனங்கள்' : 'Organizations',
+          icon: Building2,
+          badge: null,
+        },
+        {
+          id: 'audit',
+          label: lang === 'ta' ? 'தள தணிக்கை பதிவுகள்' : 'Platform Audit Logs',
+          icon: Shield,
+          badge: null,
+        },
+        {
+          id: 'settings',
+          label: lang === 'ta' ? 'கணினி அமைப்புகள்' : 'System Settings',
+          icon: Settings,
+          badge: null,
+        },
+      ];
+    }
+
+    const allowed = new Set(ROLE_NAV_ALLOWLIST[effectiveRole] || ROLE_NAV_ALLOWLIST.business_owner);
+    const items = (navigation || [])
+      .filter((item) => allowed.has(item.id))
+      .map((item) => ({
+        id: item.id,
+        label: t.nav[item.id] || item.label,
+        icon: NAV_ICON_MAP[item.id] || LayoutDashboard,
+        badge: item.id === 'loans' && overdueCount > 0 ? overdueCount : null,
+      }));
+    return items;
+  }, [user, effectiveRole, navigation, t.nav, overdueCount, lang]);
+
+  // Set role-specific default landing view when user logs in / switches
+  useEffect(() => {
+    if (!user) return;
+    setActiveTab(effectiveRole === 'super_admin' ? 'organizations' : 'dashboard');
+  }, [user?.id, effectiveRole]);
 
   const groupedNav = useMemo(() => {
+    if (effectiveRole === 'super_admin') {
+      return { core: navItems, ops: [] };
+    }
     const coreIds = new Set(['dashboard', 'customers', 'loans', 'payments', 'communications', 'calculator']);
     const core = navItems.filter((n) => coreIds.has(n.id));
     const ops = navItems.filter((n) => !coreIds.has(n.id));
     return { core, ops };
-  }, [navItems]);
+  }, [navItems, effectiveRole]);
 
-  // If activeTab is no longer in dynamic navigation, fall back to first available tab
+  // Route Guard: if activeTab is not permitted for the role, redirect to default landing tab
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((n) => n.id === activeTab)) {
       setActiveTab(navItems[0].id);
@@ -354,6 +410,12 @@ export default function App() {
           </div>
 
           <div className="topbar-right">
+            {effectiveRole === 'auditor' && (
+              <span className="pill-meta hide-mobile" style={{ fontSize: 11 }}>
+                <Shield size={12} />
+                {lang === 'ta' ? 'படிக்க மட்டும் தணிக்கை' : 'Read-Only Audit Mode'}
+              </span>
+            )}
             <div className="topbar-utility-group">
               {/* Notifications */}
               <div className="dropdown-wrap" ref={notifRef}>
@@ -584,39 +646,22 @@ export default function App() {
               <ReportsView lang={lang} />
             </RequirePermission>
           )}
+          {activeTab === 'organizations' && effectiveRole === 'super_admin' && (
+            <WorkspaceSettingsView lang={lang} section="organizations" />
+          )}
           {activeTab === 'branches' && (
-            <RequirePermission module="settings" action="view" checkModule={false} lang={lang}>
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <h2 className="card-title">{t.nav.branches}</h2>
-                    <div className="card-subtitle">
-                      {lang === 'ta'
-                        ? 'பல-கிளை மேலாண்மை Phase 2/4 இல் வரும்'
-                        : 'Multi-branch management unlocks in Phase 2/4'}
-                    </div>
-                  </div>
-                  <Building2 size={20} style={{ color: 'var(--text-muted)' }} />
-                </div>
-                <div className="alert alert-info">
-                  <Building2 size={18} />
-                  <span className="tamil-text">
-                    {lang === 'ta'
-                      ? `தற்போதைய கிளை: ${user.branch_name} (${operatingMode.toUpperCase()} இயக்க முறை)`
-                      : `Active branch: ${user.branch_name} (${operatingMode.toUpperCase()} operating mode). Multi-branch management unlocks in Phase 2/4.`}
-                  </span>
-                </div>
-              </div>
+            <RequirePermission module="dashboard" action="view" checkModule={false} lang={lang}>
+              <WorkspaceSettingsView lang={lang} section="branches" />
             </RequirePermission>
           )}
           {activeTab === 'audit' && (
-            <RequirePermission module="audit" action="view" lang={lang}>
+            <RequirePermission module="audit" action="view" checkModule={effectiveRole !== 'super_admin'} lang={lang}>
               <AuditLogsView lang={lang} />
             </RequirePermission>
           )}
           {activeTab === 'settings' && (
-            <RequirePermission module="settings" action="view" lang={lang}>
-              <WorkspaceSettingsView lang={lang} />
+            <RequirePermission module="settings" action="view" checkModule={effectiveRole !== 'super_admin'} lang={lang}>
+              <WorkspaceSettingsView lang={lang} section="settings" />
             </RequirePermission>
           )}
         </main>
