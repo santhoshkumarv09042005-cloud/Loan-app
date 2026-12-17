@@ -348,18 +348,7 @@ export default function App() {
             >
               <Menu size={19} strokeWidth={1.8} />
             </button>
-            <div className="topbar-title-group">
-              <div className="topbar-title tamil-text">{activeNavLabel}</div>
-              <div className="topbar-subtitle hide-mobile tamil-text">
-                <span>{organization?.name || 'FinancePro'}</span>
-                {operatingMode !== 'solo' && user.branch_name && (
-                  <>
-                    <span className="topbar-sep" aria-hidden="true">·</span>
-                    <span>{user.branch_name}</span>
-                  </>
-                )}
-              </div>
-            </div>
+            <div className="topbar-title tamil-text">{activeNavLabel}</div>
           </div>
 
           <div className="topbar-right">

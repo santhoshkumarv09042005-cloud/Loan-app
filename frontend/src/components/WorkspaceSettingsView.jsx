@@ -204,11 +204,6 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
             <Settings size={22} style={{ color: 'var(--primary)' }} />
             {lang === 'ta' ? 'பணியிட & இயக்க முறை அமைப்புகள்' : 'Workspace & Operating Mode Settings'}
           </h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'உங்கள் வணிக அளவுக்கு ஏற்ப இயக்க முறை மற்றும் பகுதிகளை கட்டமைக்கவும்.'
-              : 'Configure operating mode presets and active modules for your organization.'}
-          </p>
         </div>
         {!canConfigure && (
           <span className="pill-meta">

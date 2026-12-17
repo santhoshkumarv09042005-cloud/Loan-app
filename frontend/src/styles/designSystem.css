@@ -547,20 +547,19 @@ a:hover { text-decoration: underline; }
 }
 
 .topbar {
-  height: 64px;
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-  border-bottom: var(--glass-border);
-  padding: 0 var(--space-6);
+  height: 56px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  margin: var(--space-3) var(--space-6) 0;
+  padding: 0 10px 0 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   position: sticky;
-  top: 0;
+  top: var(--space-3);
   z-index: 30;
-  transform: translateZ(0);
 }
 
 .topbar-left {
@@ -572,39 +571,15 @@ a:hover { text-decoration: underline; }
   overflow: hidden;
 }
 
-.topbar-title-group {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-width: 0;
-  gap: 1px;
-}
-
 .topbar-title {
   font-weight: 600;
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1.25;
   color: var(--text-primary);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.topbar-subtitle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 1.2;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.topbar-sep {
-  opacity: 0.55;
 }
 
 .topbar-right {
@@ -830,7 +805,7 @@ a:hover { text-decoration: underline; }
 .page-header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
+  align-items: center;
   flex-wrap: wrap;
   gap: var(--space-3);
 }
@@ -2232,9 +2207,11 @@ html, body {
     padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
   }
   .topbar {
-    height: 58px;
-    padding: 0 var(--space-3);
+    height: 52px;
+    margin: var(--space-2) var(--space-3) 0;
+    padding: 0 8px 0 12px;
     gap: var(--space-2);
+    top: var(--space-2);
   }
   .topbar-title {
     font-size: 16px;

@@ -110,11 +110,6 @@ export default function LoansView({
       <div className="page-header">
         <div>
           <h1 className="page-title tamil-text">{t.nav.loans}</h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'அனைத்து கடன் கணக்குகள், வட்டி விகிதங்கள் மற்றும் தவணை அட்டவணை.'
-              : 'Select a loan card to inspect repayment schedules, balances, and collection actions.'}
-          </p>
         </div>
         {can('loans', 'create') && (
           <div className="page-actions">
