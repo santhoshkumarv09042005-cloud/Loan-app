@@ -468,4 +468,145 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     });
     assert.equal(delLoanCust.status, 409);
   });
+
+  it('enforces strict role-based PATCH permissions, locked loan terms, and audit diffs', async () => {
+    const org = await createOrgWithUsers('RoleEdit Org');
+
+    // Provision an auditor and a collection agent in org
+    const auditorEmail = `auditor.${Date.now()}@roleedit.in`;
+    const agentEmail = `agent.${Date.now()}@roleedit.in`;
+    const audRes = await api('/api/users', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { name: 'Org Auditor', email: auditorEmail, password: 'Password@123', role_slug: 'auditor', branch_id: org.branchId },
+    });
+    assert.equal(audRes.status, 201);
+    const agRes = await api('/api/users', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { name: 'Field Agent', email: agentEmail, password: 'Password@123', role_slug: 'collection_agent', branch_id: org.branchId },
+    });
+    assert.equal(agRes.status, 201);
+    const agentUserId = agRes.data.user.id;
+
+    const auditorLogin = await api('/api/auth/login', { method: 'POST', body: { email: auditorEmail, password: 'Password@123' } });
+    const agentLogin = await api('/api/auth/login', { method: 'POST', body: { email: agentEmail, password: 'Password@123' } });
+    const auditorToken = auditorLogin.data.token;
+    const agentToken = agentLogin.data.token;
+
+    // Create a customer assigned to owner, then a customer assigned to agent
+    const unassignedCust = await api('/api/customers', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { full_name: 'Owner Assigned', phone: '9876511111' },
+    });
+    assert.equal(unassignedCust.status, 201);
+
+    const assignedCust = await api('/api/customers', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { full_name: 'Agent Assigned', phone: '9876522222' },
+    });
+    assert.equal(assignedCust.status, 201);
+    // Assign to agent via owner PATCH
+    const assignPatch = await api(`/api/customers/${assignedCust.data.id}`, {
+      method: 'PATCH',
+      token: org.owner.token,
+      body: { assigned_agent_id: agentUserId },
+    });
+    assert.equal(assignPatch.status, 200);
+
+    // Create pre-approval loan and a loan product
+    const preLoan = await api('/api/loans', {
+      method: 'POST',
+      token: org.manager.token,
+      body: { customer_id: assignedCust.data.id, principal_amount: 80000, tenure_months: 12, pipeline_stage: 'application' },
+    });
+    assert.equal(preLoan.status, 201);
+    const loanId = preLoan.data.loan.id;
+
+    const prodRes = await api('/api/loan-products', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { name: 'Role Test Product', code: `RTP-${Date.now()}` },
+    });
+    assert.equal(prodRes.status, 201);
+
+    // 1. Auditor gets 403 on all PATCH endpoints
+    assert.equal((await api(`/api/customers/${assignedCust.data.id}`, { method: 'PATCH', token: auditorToken, body: { notes: 'x' } })).status, 403);
+    assert.equal((await api(`/api/loans/${loanId}`, { method: 'PATCH', token: auditorToken, body: { notes: 'x' } })).status, 403);
+    assert.equal((await api(`/api/loan-products/${prodRes.data.id}`, { method: 'PATCH', token: auditorToken, body: { name: 'x' } })).status, 403);
+    assert.equal((await api(`/api/users/${agentUserId}`, { method: 'PATCH', token: auditorToken, body: { full_name: 'x' } })).status, 403);
+    assert.equal((await api(`/api/organizations/${org.orgId}`, { method: 'PATCH', token: auditorToken, body: { name: 'x' } })).status, 403);
+
+    // 2. Collection agent: 404 on unassigned customer, 403 on core identity field, 200 on notes for assigned customer
+    assert.equal((await api(`/api/customers/${unassignedCust.data.id}`, { method: 'PATCH', token: agentToken, body: { notes: 'visit' } })).status, 404);
+    assert.equal((await api(`/api/customers/${assignedCust.data.id}`, { method: 'PATCH', token: agentToken, body: { full_name: 'Hacked Name' } })).status, 403);
+    const agentNotes = await api(`/api/customers/${assignedCust.data.id}`, {
+      method: 'PATCH',
+      token: agentToken,
+      body: { notes: 'Promised to pay Friday' },
+    });
+    assert.equal(agentNotes.status, 200);
+    assert.equal(agentNotes.data.notes, 'Promised to pay Friday');
+
+    // 3. Business owner can edit branch staff (200)
+    const editStaff = await api(`/api/users/${agentUserId}`, {
+      method: 'PATCH',
+      token: org.owner.token,
+      body: { full_name: 'Updated Field Agent' },
+    });
+    assert.equal(editStaff.status, 200);
+    assert.equal(editStaff.data.user.name, 'Updated Field Agent');
+
+    // 4. Pre-approval loan terms can be edited (200); post-approval financial terms return 409, notes return 200
+    const editPre = await api(`/api/loans/${loanId}`, {
+      method: 'PATCH',
+      token: org.manager.token,
+      body: { principal_amount: 90000, notes: 'Updated collateral' },
+    });
+    assert.equal(editPre.status, 200);
+    assert.equal(Number(editPre.data.principal_amount), 90000);
+
+    const verifStage = await api(`/api/loans/${loanId}/stage`, {
+      method: 'PATCH',
+      token: org.manager.token,
+      body: { stage: 'verification', reason: 'Verified' },
+    });
+    assert.equal(verifStage.status, 200);
+
+    const appStage = await api(`/api/loans/${loanId}/stage`, {
+      method: 'PATCH',
+      token: org.manager.token,
+      body: { stage: 'approved', reason: 'Approved' },
+    });
+    assert.equal(appStage.status, 200);
+
+    const editLockedTerms = await api(`/api/loans/${loanId}`, {
+      method: 'PATCH',
+      token: org.owner.token,
+      body: { principal_amount: 120000 },
+    });
+    assert.equal(editLockedTerms.status, 409);
+
+    const editLockedNotes = await api(`/api/loans/${loanId}`, {
+      method: 'PATCH',
+      token: org.manager.token,
+      body: { notes: 'Assigned to CHN desk' },
+    });
+    assert.equal(editLockedNotes.status, 200);
+
+    // 5. Immutable records return 405
+    assert.equal((await api('/api/payments/1', { method: 'PATCH', token: org.owner.token, body: { amount: 1 } })).status, 405);
+    assert.equal((await api('/api/audit-logs/1', { method: 'PATCH', token: org.owner.token, body: { reason: 'x' } })).status, 405);
+    assert.equal((await api(`/api/loans/${loanId}/term-versions/1`, { method: 'PATCH', token: org.owner.token, body: { principal: 1 } })).status, 405);
+
+    // 6. Verify audit_logs recorded before/after diffs
+    const logsRes = await api('/api/audit-logs', { token: org.owner.token });
+    assert.equal(logsRes.status, 200);
+    const loanUpdLog = logsRes.data.find((l) => l.action === 'loan.updated' && Number(l.resource_id) === Number(loanId));
+    assert.ok(loanUpdLog);
+    assert.ok(loanUpdLog.before_state);
+    assert.ok(loanUpdLog.after_state);
+  });
 });

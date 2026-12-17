@@ -133,8 +133,19 @@ export async function initDatabase() {
       INSERT INTO role_permissions (role_id, permission_id)
       SELECT r.id, p.id
       FROM roles r
+      JOIN permissions p ON (
+        (p.module = 'loan_products' AND p.action = 'view')
+        OR (p.module = 'customers' AND p.action = 'edit')
+      )
+      WHERE r.slug = 'collection_agent'
+      ON CONFLICT (role_id, permission_id) DO NOTHING
+    `);
+    await activePool.query(`
+      INSERT INTO role_permissions (role_id, permission_id)
+      SELECT r.id, p.id
+      FROM roles r
       JOIN permissions p ON (p.module = 'loan_products' AND p.action = 'view')
-      WHERE r.slug IN ('collection_agent', 'auditor')
+      WHERE r.slug = 'auditor'
       ON CONFLICT (role_id, permission_id) DO NOTHING
     `);
 
@@ -234,12 +245,13 @@ export async function seedOrganizationRoles(pool, organizationId) {
     {
       name: 'Collection Agent',
       slug: 'collection_agent',
-      record_scope: 'own',
+      record_scope: 'assigned',
       approval_limit: 0,
       is_system: true,
       perms: [
         ['dashboard', 'view'],
         ['customers', 'view'],
+        ['customers', 'edit'],
         ['loans', 'view'],
         ['loan_products', 'view'],
         ['payments', 'view'],
@@ -258,6 +270,7 @@ export async function seedOrganizationRoles(pool, organizationId) {
       perms: [
         ['dashboard', 'view'],
         ['customers', 'view'],
+        ['customers', 'edit'],
         ['loans', 'view'],
         ['loan_products', 'view'],
         ['payments', 'view'],

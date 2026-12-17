@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle } from 'lucide-react';
+import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle, Pencil } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -15,10 +15,24 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({
+    full_name: '',
+    tamil_name: '',
+    phone: '',
+    city: '',
+    address: '',
+    notes: '',
+  });
+  const [editError, setEditError] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
+  const roleSlug = user?.role || '';
+  const isAgentOnly = roleSlug === 'collection_agent';
+  const canEditCustomer = can('customers', 'edit') && roleSlug !== 'auditor';
   const canDeleteCustomer =
     can('customers', 'delete') &&
-    ['super_admin', 'platform_super_admin', 'business_owner'].includes(user?.role);
+    ['super_admin', 'platform_super_admin', 'business_owner'].includes(roleSlug);
 
   useEffect(() => {
     loadCustomers();
@@ -37,6 +51,65 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   async function openDetail(id) {
     const data = await apiFetch(`/customers/${id}`);
     setDetail(data);
+  }
+
+  async function handleSaveEditCustomer(e) {
+    e.preventDefault();
+    if (!editTarget) return;
+    setEditError('');
+
+    let payload;
+    if (isAgentOnly) {
+      payload = { notes: editForm.notes };
+    } else {
+      const trimmedName = String(editForm.full_name || '').trim().replace(/\s+/g, ' ');
+      if (trimmedName.length < 3 || !/^[A-Za-z][A-Za-z\s.]{2,}$/.test(trimmedName)) {
+        setEditError(
+          lang === 'ta'
+            ? 'முழுப் பெயர் குறைந்தது 3 எழுத்துகள் (ஆங்கில எழுத்துகள் மட்டுமே) இருக்க வேண்டும்.'
+            : 'Full name must be at least 3 characters (letters, spaces, or dots only).'
+        );
+        return;
+      }
+      let digits = String(editForm.phone || '').trim().replace(/[\s\-()]/g, '');
+      if (digits.startsWith('+91')) digits = digits.slice(3);
+      else if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+      else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+      if (!/^[6-9]\d{9}$/.test(digits)) {
+        setEditError(
+          lang === 'ta'
+            ? '6-9 இல் தொடங்கும் சரியான 10 இலக்க இந்திய மொபைல் எண்ணை உள்ளிடவும்.'
+            : 'Enter a valid 10-digit Indian mobile number starting with 6-9.'
+        );
+        return;
+      }
+      payload = {
+        full_name: trimmedName,
+        tamil_name: String(editForm.tamil_name || '').trim(),
+        phone: digits,
+        city: editForm.city,
+        address: editForm.address,
+        notes: editForm.notes,
+      };
+    }
+
+    setSavingEdit(true);
+    try {
+      await apiFetch(`/customers/${editTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      const updatedId = editTarget.id;
+      setEditTarget(null);
+      await loadCustomers();
+      if (detail?.customer?.id === updatedId) {
+        await openDetail(updatedId);
+      }
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setSavingEdit(false);
+    }
   }
 
   async function handleConfirmDelete() {
@@ -210,6 +283,27 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
                 </div>
               </div>
               <div className="row row-gap-2">
+                {canEditCustomer && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setEditTarget(detail.customer);
+                      setEditForm({
+                        full_name: detail.customer.full_name || '',
+                        tamil_name: detail.customer.tamil_name || '',
+                        phone: detail.customer.phone || '',
+                        city: detail.customer.city || '',
+                        address: detail.customer.address || '',
+                        notes: detail.customer.notes || '',
+                      });
+                      setEditError('');
+                    }}
+                  >
+                    <Pencil size={14} />
+                    {lang === 'ta' ? 'திருத்து' : 'Edit'}
+                  </button>
+                )}
                 {canDeleteCustomer && (
                   <button
                     type="button"
@@ -271,6 +365,105 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
               ))}
               {detail.communications.length === 0 && <div className="muted text-sm">{lang === 'ta' ? 'தொடர்புகள் இல்லை.' : 'No communications logged yet.'}</div>}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Customer Modal */}
+      {editTarget && (
+        <div className="modal-backdrop" onClick={() => setEditTarget(null)}>
+          <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title tamil-text">
+                  {isAgentOnly
+                    ? (lang === 'ta' ? 'பின்தொடர்தல் குறிப்பு திருத்து' : 'Update Follow-up Notes')
+                    : (lang === 'ta' ? 'வாடிக்கையாளர் விவரம் திருத்து' : 'Edit Customer')}
+                </h2>
+                <div className="modal-subtitle">{editTarget.customer_code}</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setEditTarget(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditCustomer}>
+              {editError && (
+                <div className="alert alert-danger" style={{ marginBottom: 12 }}>
+                  <AlertTriangle size={16} />
+                  <span>{editError}</span>
+                </div>
+              )}
+              <div className="grid-12" style={{ gap: 12, marginBottom: 12 }}>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'பெயர் (ஆங்கிலம்)' : 'Full Name (English)'}</label>
+                  <input
+                    className="input"
+                    disabled={isAgentOnly}
+                    required={!isAgentOnly}
+                    value={editForm.full_name}
+                    onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })}
+                  />
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label tamil-text">பெயர் (Tamil Name)</label>
+                  <input
+                    className="input tamil-text"
+                    disabled={isAgentOnly}
+                    value={editForm.tamil_name}
+                    onChange={(e) => setEditForm({ ...editForm, tamil_name: e.target.value })}
+                  />
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'தொலைபேசி எண்' : 'Phone Number'}</label>
+                  <input
+                    className="input"
+                    disabled={isAgentOnly}
+                    required={!isAgentOnly}
+                    value={editForm.phone}
+                    onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                  />
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'நகரம்' : 'City'}</label>
+                  <input
+                    className="input"
+                    disabled={isAgentOnly}
+                    value={editForm.city}
+                    onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
+                  />
+                </div>
+                <div className="col-12 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'முகவரி' : 'Address'}</label>
+                  <input
+                    className="input"
+                    disabled={isAgentOnly}
+                    value={editForm.address}
+                    onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                  />
+                </div>
+                <div className="col-12 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'குறிப்புகள் / பின்தொடர்தல்' : 'Notes / Follow-up'}</label>
+                  <input
+                    className="input"
+                    value={editForm.notes}
+                    onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="text-xs muted" style={{ marginBottom: 14 }}>
+                {lang === 'ta'
+                  ? 'KYC நிலை மற்றும் நம்பக மதிப்பெண் சரிபார்ப்பு மற்றும் வசூல் வரலாற்றிலிருந்து தானாக கணக்கிடப்படும்.'
+                  : 'KYC Status and Trust Score are derived automatically from Verifications and Payment History.'}
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setEditTarget(null)} disabled={savingEdit}>
+                  {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingEdit}>
+                  {savingEdit ? (lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...') : (lang === 'ta' ? 'சேமி' : 'Save Changes')}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

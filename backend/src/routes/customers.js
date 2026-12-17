@@ -363,34 +363,149 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
 
 router.patch('/:id', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
   try {
-    const { id } = req.params;
-    const { kyc_verified, trust_score, preferred_language, notes } = req.body;
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (roleSlug === 'auditor') {
+      return res.status(403).json({ error: 'Auditors have read-only access and cannot edit customers' });
+    }
 
+    const { id } = req.params;
     const scope = buildScopeFilter({
       auth: req.auth,
       alias: '',
       userColumn: 'created_by',
       assigneeColumn: 'assigned_to',
       branchColumn: 'branch_id',
-      startIndex: 6,
+      startIndex: 2,
     });
 
     const beforeRes = await query(
-      `SELECT * FROM customers WHERE id = $1 AND organization_id = $2`,
-      [id, req.auth.organizationId]
+      `SELECT * FROM customers WHERE id = $1 AND ${scope.clause}`,
+      [id, ...scope.params]
     );
+    const existing = beforeRes.rows[0];
+    if (!existing) return res.status(404).json({ error: 'Customer not found' });
+
+    const body = req.body || {};
+
+    if (roleSlug === 'collection_agent') {
+      const coreIdentityKeys = [
+        'full_name',
+        'tamil_name',
+        'phone',
+        'whatsapp_number',
+        'email',
+        'address',
+        'city',
+        'kyc_type',
+        'kyc_number',
+        'assigned_to',
+        'assigned_agent_id',
+      ];
+      const attemptedCore = coreIdentityKeys.some((k) => body[k] !== undefined);
+      if (attemptedCore) {
+        return res.status(403).json({
+          error: 'Collection agents can only update notes and follow-up details on assigned customers',
+        });
+      }
+      const { rows } = await query(
+        `UPDATE customers
+         SET notes = COALESCE($1, notes),
+             preferred_language = COALESCE($2, preferred_language)
+         WHERE id = $3 AND organization_id = $4
+         RETURNING *`,
+        [body.notes ?? null, body.preferred_language ?? null, existing.id, req.auth.organizationId]
+      );
+      await writeAuditLog(null, {
+        organizationId: req.auth.organizationId,
+        actorUserId: req.auth.userId,
+        action: 'customer.updated',
+        resourceType: 'customer',
+        resourceId: rows[0].id,
+        beforeState: existing,
+        afterState: rows[0],
+        req,
+      });
+      return res.json(rows[0]);
+    }
+
+    // Admin / Manager / Loan Officer edit path (kyc_status, kyc_verified, trust_score are NEVER directly editable)
+    let nextFullName = existing.full_name;
+    if (body.full_name !== undefined) {
+      const validName = validateCustomerName(body.full_name);
+      if (!validName) {
+        return res.status(400).json({
+          error: 'Full name must be at least 3 characters and contain only letters, spaces, or dots',
+        });
+      }
+      nextFullName = validName;
+    }
+
+    let nextPhone = existing.phone;
+    if (body.phone !== undefined) {
+      const normalized = normalizeIndianPhone(body.phone);
+      if (!normalized) {
+        return res.status(400).json({
+          error: 'Valid 10-digit Indian mobile number starting with 6-9 is required',
+        });
+      }
+      if (normalized !== existing.phone) {
+        const dupPhone = await query(
+          `SELECT id FROM customers WHERE organization_id = $1 AND phone = $2 AND id != $3`,
+          [req.auth.organizationId, normalized, existing.id]
+        );
+        if (dupPhone.rows.length > 0) {
+          return res.status(409).json({ error: 'Another customer in this organization already uses this phone number' });
+        }
+      }
+      nextPhone = normalized;
+    }
+
+    let nextWhatsapp = existing.whatsapp_number;
+    if (body.whatsapp_number !== undefined) {
+      if (String(body.whatsapp_number).trim() === '') {
+        nextWhatsapp = nextPhone;
+      } else {
+        const normWa = normalizeIndianPhone(body.whatsapp_number);
+        if (!normWa) {
+          return res.status(400).json({
+            error: 'Valid 10-digit Indian WhatsApp number starting with 6-9 is required',
+          });
+        }
+        nextWhatsapp = normWa;
+      }
+    }
+
+    const nextTamilName =
+      body.tamil_name !== undefined ? String(body.tamil_name || '').trim() : existing.tamil_name;
+    const nextAssignee = body.assigned_agent_id ?? body.assigned_to ?? existing.assigned_to;
 
     const { rows } = await query(
       `UPDATE customers
-       SET kyc_verified = COALESCE($1, kyc_verified),
-           trust_score = COALESCE($2, trust_score),
-           preferred_language = COALESCE($3, preferred_language),
-           notes = COALESCE($4, notes)
-       WHERE id = $5 AND ${scope.clause}
+       SET full_name = $1,
+           tamil_name = $2,
+           phone = $3,
+           whatsapp_number = $4,
+           city = COALESCE($5, city),
+           address = COALESCE($6, address),
+           assigned_to = $7,
+           preferred_language = COALESCE($8, preferred_language),
+           notes = COALESCE($9, notes)
+       WHERE id = $10 AND organization_id = $11
        RETURNING *`,
-      [kyc_verified, trust_score, preferred_language, notes, id, ...scope.params]
+      [
+        nextFullName,
+        nextTamilName,
+        nextPhone,
+        nextWhatsapp,
+        body.city ?? null,
+        body.address ?? null,
+        nextAssignee,
+        body.preferred_language ?? null,
+        body.notes ?? null,
+        existing.id,
+        req.auth.organizationId,
+      ]
     );
-    if (!rows[0]) return res.status(404).json({ error: 'Customer not found' });
 
     await writeAuditLog(null, {
       organizationId: req.auth.organizationId,
@@ -398,7 +513,7 @@ router.patch('/:id', authenticateToken, requirePermission('customers', 'edit'), 
       action: 'customer.updated',
       resourceType: 'customer',
       resourceId: rows[0].id,
-      beforeState: beforeRes.rows[0] || null,
+      beforeState: existing,
       afterState: rows[0],
       req,
     });

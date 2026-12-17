@@ -177,6 +177,167 @@ router.post('/', authenticateToken, requirePermission('employees', 'create'), as
   }
 });
 
+// Edit Staff / User (Super Admin any org; Business Owner own org subordinate roles only)
+router.patch('/:id', authenticateToken, requirePermission('employees', 'update'), async (req, res) => {
+  try {
+    if (!isAdminUser(req.auth)) {
+      return res.status(403).json({ error: 'Only Super Admin or Business Owner can edit user accounts' });
+    }
+    const targetId = Number(req.params.id);
+    const superAdmin = isSuperAdmin(req.auth);
+
+    const existingRes = superAdmin
+      ? await query(`SELECT * FROM users WHERE id = $1`, [targetId])
+      : await query(`SELECT * FROM users WHERE id = $1 AND organization_id = $2`, [
+          targetId,
+          req.auth.organizationId,
+        ]);
+    const targetUser = existingRes.rows[0];
+    if (!targetUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!superAdmin && SUPER_ADMIN_ROLES.includes(targetUser.role)) {
+      return res.status(403).json({ error: 'Business Owners cannot edit a Super Admin account' });
+    }
+
+    const { full_name, name, role_id, role_slug, branch_id, password, is_active } = req.body;
+    const nextName = (full_name ?? name ?? '').trim() || targetUser.name;
+    const targetOrgId = targetUser.organization_id;
+
+    // Resolve role change if requested
+    let nextRole = null;
+    if (role_id !== undefined || role_slug !== undefined) {
+      if (targetId === req.auth.userId) {
+        return res.status(400).json({ error: 'You cannot change your own role' });
+      }
+      const roleLookup = role_id
+        ? await query(`SELECT id, name, slug, record_scope FROM roles WHERE id = $1 AND organization_id = $2`, [
+            Number(role_id),
+            targetOrgId,
+          ])
+        : await query(`SELECT id, name, slug, record_scope FROM roles WHERE slug = $1 AND organization_id = $2`, [
+            role_slug,
+            targetOrgId,
+          ]);
+      nextRole = roleLookup.rows[0];
+      if (!nextRole) {
+        return res.status(400).json({ error: 'Target role not found in organization' });
+      }
+      if (!superAdmin && !ALLOWED_STAFF_ROLES.includes(nextRole.slug)) {
+        return res.status(403).json({
+          error: 'Forbidden: Business Owners can only assign subordinate staff roles',
+        });
+      }
+    }
+
+    // Resolve branch change if requested
+    let nextBranchId = targetUser.branch_id;
+    let nextBranchName = targetUser.branch_name;
+    if (branch_id !== undefined && branch_id !== null && branch_id !== '') {
+      const bRes = await query(`SELECT id, name FROM branches WHERE id = $1 AND organization_id = $2`, [
+        Number(branch_id),
+        targetOrgId,
+      ]);
+      if (!bRes.rows[0]) {
+        return res.status(400).json({ error: 'Selected branch does not belong to target organization' });
+      }
+      nextBranchId = bRes.rows[0].id;
+      nextBranchName = bRes.rows[0].name;
+    }
+
+    let nextPasswordHash = targetUser.password_hash;
+    if (password !== undefined && password !== '') {
+      if (String(password).length < 6) {
+        return res.status(400).json({ error: 'Password must be at least 6 characters' });
+      }
+      nextPasswordHash = await bcrypt.hash(String(password), 10);
+    }
+
+    const nextActive = typeof is_active === 'boolean' ? is_active : targetUser.is_active;
+    if (targetId === req.auth.userId && nextActive === false) {
+      return res.status(400).json({ error: 'You cannot deactivate your own account' });
+    }
+
+    const pool = await getPool();
+    const client = await pool.connect();
+    let updatedUser;
+    try {
+      await client.query('BEGIN');
+      const updRes = await client.query(
+        `UPDATE users
+         SET name = $1,
+             role = COALESCE($2, role),
+             branch_id = $3,
+             branch_name = $4,
+             password_hash = $5,
+             is_active = $6
+         WHERE id = $7 AND organization_id = $8
+         RETURNING id, organization_id, branch_id, name, email, role, branch_name, is_active, created_at`,
+        [
+          nextName,
+          nextRole ? nextRole.slug : null,
+          nextBranchId,
+          nextBranchName,
+          nextPasswordHash,
+          nextActive,
+          targetId,
+          targetOrgId,
+        ]
+      );
+      updatedUser = updRes.rows[0];
+
+      if (nextRole) {
+        await client.query(`DELETE FROM user_roles WHERE user_id = $1 AND organization_id = $2`, [
+          targetId,
+          targetOrgId,
+        ]);
+        await client.query(
+          `INSERT INTO user_roles (organization_id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`,
+          [targetOrgId, targetId, nextRole.id, nextBranchId]
+        );
+      } else if (branch_id !== undefined) {
+        await client.query(`UPDATE user_roles SET branch_id = $1 WHERE user_id = $2 AND organization_id = $3`, [
+          nextBranchId,
+          targetId,
+          targetOrgId,
+        ]);
+      }
+
+      await writeAuditLog(client, {
+        organizationId: targetOrgId,
+        actorUserId: req.auth.userId,
+        action: 'user.updated',
+        resourceType: 'user',
+        resourceId: targetId,
+        beforeState: {
+          name: targetUser.name,
+          role: targetUser.role,
+          branch_id: targetUser.branch_id,
+          is_active: targetUser.is_active,
+        },
+        afterState: {
+          name: updatedUser.name,
+          role: updatedUser.role,
+          branch_id: updatedUser.branch_id,
+          is_active: updatedUser.is_active,
+          password_reset: Boolean(password),
+        },
+        req,
+      });
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    res.json({ user: updatedUser });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Toggle user active/deactivated status (Soft Delete / Reactivate)
 router.patch('/:id/status', authenticateToken, requirePermission('employees', 'update'), async (req, res) => {
   try {

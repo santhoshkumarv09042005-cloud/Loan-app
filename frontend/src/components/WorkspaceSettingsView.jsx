@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, ShieldCheck, CheckCircle2, AlertTriangle, Info, Lock, UserPlus, Copy, Check, Trash2, UserX, UserCheck, X } from 'lucide-react';
+import { Settings, ShieldCheck, CheckCircle2, AlertTriangle, Info, Lock, UserPlus, Copy, Check, Trash2, UserX, UserCheck, X, Pencil } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { formatINR } from '../i18n/translations';
@@ -122,6 +122,10 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
   const [userError, setUserError] = useState(null);
   const [provisionedCreds, setProvisionedCreds] = useState(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
+  const isSuperAdminUser = ['super_admin', 'platform_super_admin'].includes(user?.role);
+  const [editTargetUser, setEditTargetUser] = useState(null);
+  const [editForm, setEditForm] = useState({ name: '', role_slug: '', branch_id: '', password: '' });
+  const [editUserError, setEditUserError] = useState(null);
   const [deleteTargetUser, setDeleteTargetUser] = useState(null);
   const [deleteUserError, setDeleteUserError] = useState(null);
   const [deleteUserConflict, setDeleteUserConflict] = useState(false);
@@ -193,6 +197,35 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
       }
     } catch (err) {
       setUserError(err.message);
+    } finally {
+      setUserActionBusy(false);
+    }
+  }
+
+  async function handleSaveEditUser(e) {
+    e.preventDefault();
+    if (!editTargetUser) return;
+    setUserActionBusy(true);
+    setEditUserError(null);
+    try {
+      const payload = {
+        full_name: editForm.name,
+        branch_id: editForm.branch_id ? Number(editForm.branch_id) : undefined,
+      };
+      if (editTargetUser.id !== user?.id && editForm.role_slug) {
+        payload.role_slug = editForm.role_slug;
+      }
+      if (editForm.password && editForm.password.trim() !== '') {
+        payload.password = editForm.password;
+      }
+      await apiFetch(`/users/${editTargetUser.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setEditTargetUser(null);
+      await loadStaffDirectory();
+    } catch (err) {
+      setEditUserError(err.message);
     } finally {
       setUserActionBusy(false);
     }
@@ -560,6 +593,8 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
                   <tbody>
                     {staffUsers.map((u) => {
                       const isSelf = u.id === user?.id;
+                      const isTargetSuperAdmin = ['super_admin', 'platform_super_admin'].includes(u.role_slug || u.role);
+                      const canManageTarget = isSuperAdminUser || !isTargetSuperAdmin;
                       const active = u.is_active !== false;
                       return (
                         <tr key={u.id}>
@@ -580,8 +615,30 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
                             <td>
                               {isSelf ? (
                                 <span className="pill-meta">{lang === 'ta' ? 'நீங்கள்' : 'You'}</span>
+                              ) : !canManageTarget ? (
+                                <span className="pill-meta">{lang === 'ta' ? 'பாதுகாக்கப்பட்டது' : 'Protected'}</span>
                               ) : (
                                 <div className="row row-gap-2" style={{ whiteSpace: 'nowrap' }}>
+                                  {canUpdateUsers && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-xs btn-secondary"
+                                      disabled={userActionBusy}
+                                      onClick={() => {
+                                        setEditTargetUser(u);
+                                        setEditForm({
+                                          name: u.name || '',
+                                          role_slug: u.role_slug || u.role || 'collection_agent',
+                                          branch_id: u.branch_id ? String(u.branch_id) : '',
+                                          password: '',
+                                        });
+                                        setEditUserError(null);
+                                      }}
+                                    >
+                                      <Pencil size={13} />
+                                      {lang === 'ta' ? 'திருத்து' : 'Edit'}
+                                    </button>
+                                  )}
                                   {canUpdateUsers && (
                                     <button
                                       type="button"
@@ -623,6 +680,93 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {editTargetUser && (
+        <div className="modal-backdrop" onClick={() => setEditTargetUser(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title tamil-text">
+                  {lang === 'ta' ? 'பணியாளர் விவரம் திருத்து' : 'Edit Staff Member'}
+                </h2>
+                <div className="modal-subtitle">{editTargetUser.email}</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setEditTargetUser(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditUser}>
+              {editUserError && (
+                <div className="alert alert-danger" style={{ marginBottom: 12 }}>
+                  <AlertTriangle size={16} />
+                  <span>{editUserError}</span>
+                </div>
+              )}
+              <div className="grid-12" style={{ gap: 12 }}>
+                <div className="col-12 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'முழு பெயர் *' : 'Full Name *'}</label>
+                  <input
+                    className="input"
+                    required
+                    value={editForm.name}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  />
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'பங்கு (Role)' : 'Role'}</label>
+                  <select
+                    className="select"
+                    value={editForm.role_slug}
+                    disabled={editTargetUser.id === user?.id}
+                    onChange={(e) => setEditForm({ ...editForm, role_slug: e.target.value })}
+                  >
+                    {roles.map((r) => (
+                      <option key={r.slug} value={r.slug}>
+                        {r.name} ({r.record_scope})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'கிளை (Branch)' : 'Branch'}</label>
+                  <select
+                    className="select"
+                    value={editForm.branch_id}
+                    onChange={(e) => setEditForm({ ...editForm, branch_id: e.target.value })}
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="col-12 form-group">
+                  <label className="form-label">
+                    {lang === 'ta' ? 'புதிய கடவுச்சொல் (விருப்பம்)' : 'Reset Password (Optional)'}
+                  </label>
+                  <input
+                    type="password"
+                    className="input"
+                    minLength={6}
+                    placeholder={lang === 'ta' ? 'மாற்ற விரும்பினால் மட்டும் உள்ளிடவும்' : 'Leave blank to keep existing password'}
+                    value={editForm.password}
+                    onChange={(e) => setEditForm({ ...editForm, password: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setEditTargetUser(null)} disabled={userActionBusy}>
+                  {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={userActionBusy}>
+                  {userActionBusy ? (lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...') : (lang === 'ta' ? 'சேமி' : 'Save Changes')}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

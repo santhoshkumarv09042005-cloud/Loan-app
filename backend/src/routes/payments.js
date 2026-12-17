@@ -217,4 +217,11 @@ router.post('/', authenticateToken, requirePermission('payments', 'create'), asy
   }
 });
 
+router.patch('/*', authenticateToken, (_req, res) => {
+  res.status(405).json({ error: 'Recorded payments are immutable and cannot be edited' });
+});
+router.put('/*', authenticateToken, (_req, res) => {
+  res.status(405).json({ error: 'Recorded payments are immutable and cannot be edited' });
+});
+
 export default router;

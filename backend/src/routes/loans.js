@@ -260,7 +260,7 @@ router.post('/', authenticateToken, requirePermission('loans', 'create'), async 
       roundingRule: cfg.roundingRule,
     });
 
-    const loanNumber = 'LN-2026-' + Math.floor(100 + Math.random() * 899);
+    const loanNumber = 'LN-2026-' + Date.now().toString().slice(-4) + Math.floor(10 + Math.random() * 89);
     const firstDueDate = calc.schedule[0]?.due_date || disbDate;
     const branchId = custCheck.rows[0].branch_id || req.auth.branchId;
     const isImmediateActive = pipeline_stage === 'active';
@@ -329,6 +329,11 @@ router.post('/', authenticateToken, requirePermission('loans', 'create'), async 
 
 router.patch('/:id', authenticateToken, requirePermission('loans', 'edit'), async (req, res) => {
   try {
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (['auditor', 'collection_agent'].includes(roleSlug)) {
+      return res.status(403).json({ error: 'Forbidden: role cannot edit loan records' });
+    }
+
     const { id } = req.params;
     const scope = buildScopeFilter({
       auth: req.auth,
@@ -346,44 +351,96 @@ router.patch('/:id', authenticateToken, requirePermission('loans', 'edit'), asyn
     const loan = existingRes.rows[0];
     if (!loan) return res.status(404).json({ error: 'Loan not found' });
 
+    const body = req.body || {};
+    const financialKeys = [
+      'principal',
+      'principal_amount',
+      'interest_rate',
+      'interest_method',
+      'interest_type',
+      'repayment_frequency',
+      'tenure',
+      'tenure_months',
+      'processing_fee',
+      'product_id',
+    ];
+    const touchesFinancialTerms = financialKeys.some((k) => body[k] !== undefined);
+
     if (LOCKED_STAGES.has(loan.pipeline_stage)) {
-      return res.status(409).json({
-        error: `Cannot edit loan terms after stage '${loan.pipeline_stage}'. Formal amendment/versioning is required.`,
+      if (touchesFinancialTerms) {
+        return res.status(409).json({
+          error: 'Approved loan terms are locked',
+        });
+      }
+      if (!['platform_super_admin', 'super_admin', 'business_owner', 'branch_manager'].includes(roleSlug)) {
+        return res.status(403).json({
+          error: 'Only Super Admin, Business Owner, or Branch Manager can reassign or annotate approved loans',
+        });
+      }
+      const nextAssignee = body.assigned_agent_id ?? body.assigned_to ?? loan.assigned_to;
+      const nextNote = body.notes ?? body.collateral_note ?? loan.collateral_note;
+      const updatedRes = await query(
+        `UPDATE loans
+         SET assigned_to = $1,
+             collateral_note = $2
+         WHERE id = $3 AND organization_id = $4
+         RETURNING *`,
+        [nextAssignee, nextNote, loan.id, req.auth.organizationId]
+      );
+      await writeAuditLog(null, {
+        organizationId: req.auth.organizationId,
+        actorUserId: req.auth.userId,
+        action: 'loan.updated',
+        resourceType: 'loan',
+        resourceId: loan.id,
+        beforeState: loan,
+        afterState: updatedRes.rows[0],
+        req,
       });
+      return res.json(updatedRes.rows[0]);
     }
 
-    const { principal_amount, interest_rate, tenure_months, collateral_note } = req.body;
-    const nextPrincipal = principal_amount ?? loan.principal_amount;
-    const nextRate = interest_rate ?? loan.interest_rate;
-    const nextTenure = tenure_months ?? loan.tenure_months;
+    const nextPrincipal = body.principal ?? body.principal_amount ?? loan.principal_amount;
+    const nextRate = body.interest_rate ?? loan.interest_rate;
+    const nextTenure = body.tenure ?? body.tenure_months ?? loan.tenure_months;
+    const nextPurpose = body.purpose ?? body.loan_type ?? loan.loan_type;
+    const nextProductId = body.product_id ?? loan.product_id;
+    const nextAssignee = body.assigned_agent_id ?? body.assigned_to ?? loan.assigned_to;
+    const nextNote = body.notes ?? body.collateral_note ?? loan.collateral_note;
 
     const calc = calculateLoanSchedule({
       principal: nextPrincipal,
       interestRate: nextRate,
       ratePeriod: loan.rate_period,
-      interestMethod: loan.interest_type,
-      repaymentFrequency: loan.repayment_frequency,
+      interestMethod: body.interest_method ?? body.interest_type ?? loan.interest_type,
+      repaymentFrequency: body.repayment_frequency ?? loan.repayment_frequency,
       tenure: nextTenure,
       disbursementDate: loan.disbursement_date,
     });
 
     const updatedRes = await query(
       `UPDATE loans
-       SET principal_amount = $1,
-           interest_rate = $2,
-           tenure_months = $3,
-           emi_amount = $4,
-           total_interest = $5,
-           collateral_note = COALESCE($6, collateral_note)
-       WHERE id = $7 AND organization_id = $8
+       SET product_id = $1,
+           principal_amount = $2,
+           interest_rate = $3,
+           tenure_months = $4,
+           emi_amount = $5,
+           total_interest = $6,
+           loan_type = $7,
+           assigned_to = $8,
+           collateral_note = $9
+       WHERE id = $10 AND organization_id = $11
        RETURNING *`,
       [
+        nextProductId,
         nextPrincipal,
         nextRate,
         nextTenure,
         calc.emi_amount,
         calc.total_interest,
-        collateral_note ?? null,
+        nextPurpose,
+        nextAssignee,
+        nextNote,
         loan.id,
         req.auth.organizationId,
       ]
@@ -686,6 +743,13 @@ router.post('/:id/collateral', authenticateToken, requirePermission('loans', 'ed
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+router.patch('/:id/term-versions*', authenticateToken, (_req, res) => {
+  res.status(405).json({ error: 'Loan term versions are immutable' });
+});
+router.put('/:id/term-versions*', authenticateToken, (_req, res) => {
+  res.status(405).json({ error: 'Loan term versions are immutable' });
 });
 
 export default router;

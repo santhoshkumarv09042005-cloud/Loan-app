@@ -23,4 +23,11 @@ router.get('/', authenticateToken, requirePermission('audit', 'view'), async (re
   }
 });
 
+router.patch('/*', authenticateToken, (_req, res) => {
+  res.status(405).json({ error: 'Audit logs are append-only and immutable' });
+});
+router.put('/*', authenticateToken, (_req, res) => {
+  res.status(405).json({ error: 'Audit logs are append-only and immutable' });
+});
+
 export default router;
