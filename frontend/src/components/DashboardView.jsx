@@ -80,14 +80,8 @@ export default function DashboardView({
 
   return (
     <div className="grid-12">
-      {/* Editorial header */}
-      <div className="col-12 page-header">
-        <div>
-          <h1 className="page-title tamil-text">
-            {lang === 'ta' ? 'கடன் செயல்பாட்டு முகப்பு' : 'Portfolio Overview'}
-          </h1>
-        </div>
-        <div className="page-actions">
+      {(can('payments', 'create') || can('loans', 'create')) && (
+        <div className="col-12 row row-end row-wrap row-gap-2">
           {can('payments', 'create') && (
             <button className="btn btn-secondary" onClick={onOpenRecordPayment}>
               <IndianRupee size={15} strokeWidth={1.7} />
@@ -100,7 +94,7 @@ export default function DashboardView({
             </button>
           )}
         </div>
-      </div>
+      )}
 
       {/* KPI row */}
       <div className="col-3 card kpi-card">

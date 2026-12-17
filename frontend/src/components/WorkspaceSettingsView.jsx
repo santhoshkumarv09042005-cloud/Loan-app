@@ -198,19 +198,13 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
 
   return (
     <div className="stack stack-gap-5">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title tamil-text" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Settings size={22} style={{ color: 'var(--primary)' }} />
-            {lang === 'ta' ? 'பணியிட & இயக்க முறை அமைப்புகள்' : 'Workspace & Operating Mode Settings'}
-          </h1>
-        </div>
-        {!canConfigure && (
+      {!canConfigure && (
+        <div className="row row-end">
           <span className="pill-meta">
             <Lock size={12} /> {lang === 'ta' ? 'படிக்க மட்டும்' : 'Read-only'}
           </span>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Organization & Access Summary */}
       <div className="grid-12" style={{ gap: 'var(--space-4)' }}>

@@ -72,20 +72,6 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
 
   return (
     <div className="grid-12">
-      <div className="col-12 page-header">
-        <div>
-          <h1 className="page-title tamil-text">{t.nav.customers}</h1>
-        </div>
-        {can('customers', 'create') && (
-          <div className="page-actions">
-            <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
-              <UserPlus size={16} strokeWidth={2} />
-              {t.actions.addCustomer}
-            </button>
-          </div>
-        )}
-      </div>
-
       <div className="col-12 card card-flush">
         <div className="table-toolbar">
           <form
@@ -109,11 +95,19 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
               {lang === 'ta' ? 'தேடு' : 'Search'}
             </button>
           </form>
-          {!loading && (
-            <span className="pill-meta">
-              {customers.length} {lang === 'ta' ? 'வாடிக்கையாளர்கள்' : 'customers'}
-            </span>
-          )}
+          <div className="row row-gap-2 row-wrap">
+            {!loading && (
+              <span className="pill-meta">
+                {customers.length} {lang === 'ta' ? 'வாடிக்கையாளர்கள்' : 'customers'}
+              </span>
+            )}
+            {can('customers', 'create') && (
+              <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
+                <UserPlus size={16} strokeWidth={2} />
+                {t.actions.addCustomer}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

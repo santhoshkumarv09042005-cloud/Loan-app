@@ -106,21 +106,6 @@ export default function LoansView({
 
   return (
     <div className="stack stack-gap-4">
-      {/* Page Header */}
-      <div className="page-header">
-        <div>
-          <h1 className="page-title tamil-text">{t.nav.loans}</h1>
-        </div>
-        {can('loans', 'create') && (
-          <div className="page-actions">
-            <button className="btn btn-primary" onClick={onOpenCreateLoan}>
-              <Plus size={16} strokeWidth={2} />
-              {t.actions.createLoan}
-            </button>
-          </div>
-        )}
-      </div>
-
       {/* Filter & Search Bar */}
       <div className="card" style={{ padding: 'var(--space-3) var(--space-4)' }}>
         <div className="row row-between row-wrap row-gap-3">
@@ -146,6 +131,12 @@ export default function LoansView({
               {lang === 'ta' ? 'தேடு' : 'Search'}
             </button>
           </form>
+          {can('loans', 'create') && (
+            <button className="btn btn-primary" onClick={onOpenCreateLoan}>
+              <Plus size={16} strokeWidth={2} />
+              {t.actions.createLoan}
+            </button>
+          )}
         </div>
       </div>
 

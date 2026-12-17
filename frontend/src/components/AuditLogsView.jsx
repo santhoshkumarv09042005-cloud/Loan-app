@@ -51,19 +51,6 @@ export default function AuditLogsView({ lang = 'en' }) {
 
   return (
     <div className="stack stack-gap-4">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title tamil-text" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Shield size={22} style={{ color: 'var(--primary)' }} />
-            {lang === 'ta' ? 'தணிக்கை பதிவுகள் (Audit Logs)' : 'Audit Logs'}
-          </h1>
-        </div>
-        <button className="btn btn-secondary" onClick={fetchLogs} disabled={loading}>
-          <RefreshCw size={15} />
-          {lang === 'ta' ? 'புதுப்பி' : 'Refresh'}
-        </button>
-      </div>
-
       {/* Filters */}
       <div className="card card-flush">
         <div className="table-toolbar">
@@ -94,7 +81,13 @@ export default function AuditLogsView({ lang = 'en' }) {
               </option>
             ))}
           </select>
-          <span className="pill-meta">{filtered.length} {lang === 'ta' ? 'பதிவுகள்' : 'entries'}</span>
+          <div className="row row-gap-2 row-wrap" style={{ marginLeft: 'auto' }}>
+            <span className="pill-meta">{filtered.length} {lang === 'ta' ? 'பதிவுகள்' : 'entries'}</span>
+            <button className="btn btn-secondary" onClick={fetchLogs} disabled={loading}>
+              <RefreshCw size={15} />
+              {lang === 'ta' ? 'புதுப்பி' : 'Refresh'}
+            </button>
+          </div>
         </div>
 
         {error && (

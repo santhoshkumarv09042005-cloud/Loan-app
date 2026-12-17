@@ -83,19 +83,14 @@ export default function ReportsView({ lang }) {
 
   return (
     <div className="grid-12">
-      <div className="col-12 page-header">
-        <div>
-          <h1 className="page-title tamil-text">{t.nav.reports}</h1>
+      {can('reports', 'export') && (
+        <div className="col-12 row row-end">
+          <button className="btn btn-primary" onClick={handleExportCsv} disabled={exporting}>
+            <Download size={16} strokeWidth={2} />
+            {exporting ? (lang === 'ta' ? 'ஏற்றுமதி...' : 'Exporting...') : t.actions.exportCsv}
+          </button>
         </div>
-        {can('reports', 'export') && (
-          <div className="page-actions">
-            <button className="btn btn-primary" onClick={handleExportCsv} disabled={exporting}>
-              <Download size={16} strokeWidth={2} />
-              {exporting ? (lang === 'ta' ? 'ஏற்றுமதி...' : 'Exporting...') : t.actions.exportCsv}
-            </button>
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Summary tiles */}
       <div className="col-3 stat-tile">
