@@ -83,9 +83,18 @@ export async function writeAuditLog(clientOrPool, entry) {
   const cleanBefore = sanitizeState(beforeState);
   const cleanAfter = sanitizeState(afterState);
   const resolvedChanges = changes || (cleanBefore && cleanAfter ? computeFieldDiffs(cleanBefore, cleanAfter) : null);
+  const actorRole =
+    entry.actorRole ||
+    (req?.auth?.isSuperAdmin || ['platform_super_admin', 'super_admin'].includes(req?.auth?.user?.role)
+      ? 'super_admin'
+      : req?.auth?.roleSlug || req?.auth?.user?.role || null);
   const resolvedMetadata =
-    metadata || resolvedChanges
-      ? { ...(metadata || {}), ...(resolvedChanges ? { changes: resolvedChanges } : {}) }
+    metadata || resolvedChanges || actorRole
+      ? {
+          ...(metadata || {}),
+          ...(resolvedChanges ? { changes: resolvedChanges } : {}),
+          ...(actorRole ? { actor_role: actorRole } : {}),
+        }
       : null;
 
   const resolvedIp = ipAddress || req?.ip || req?.headers?.['x-forwarded-for'] || null;

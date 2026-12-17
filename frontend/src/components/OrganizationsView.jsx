@@ -13,6 +13,7 @@ import {
   Users,
   GitBranch,
   FileSpreadsheet,
+  ArrowRightCircle,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -46,8 +47,8 @@ const ALL_MODULES = [
   { id: 'settings', en: 'Settings', ta: 'அமைப்புகள்' },
 ];
 
-export default function OrganizationsView({ lang = 'en', showSummary = false }) {
-  const { user, refreshWorkspace } = useWorkspace();
+export default function OrganizationsView({ lang = 'en', showSummary = false, onEnterWorkspace }) {
+  const { user, refreshWorkspace, enterManagedOrg } = useWorkspace();
   const [orgs, setOrgs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -383,6 +384,17 @@ export default function OrganizationsView({ lang = 'en', showSummary = false }) 
                       </td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <div className="row row-gap-2" style={{ whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            onClick={async () => {
+                              await enterManagedOrg(org);
+                              onEnterWorkspace?.();
+                            }}
+                          >
+                            <ArrowRightCircle size={13} />
+                            {lang === 'ta' ? 'பணியிடத்தை நிர்வகி' : 'Manage Workspace'}
+                          </button>
                           <button type="button" className="btn btn-xs btn-secondary" onClick={() => openOrgDetail(org.id)}>
                             <Eye size={13} />
                             {lang === 'ta' ? 'பார்' : 'Inspect'}
@@ -437,6 +449,19 @@ export default function OrganizationsView({ lang = 'en', showSummary = false }) 
                       </div>
                     </div>
                     <div className="row row-gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={async () => {
+                          const target = detailData.organization;
+                          setDetailData(null);
+                          await enterManagedOrg(target);
+                          onEnterWorkspace?.();
+                        }}
+                      >
+                        <ArrowRightCircle size={14} />
+                        {lang === 'ta' ? 'பணியிடத்தை நிர்வகி' : 'Manage Workspace'}
+                      </button>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"

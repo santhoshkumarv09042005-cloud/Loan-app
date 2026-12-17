@@ -93,6 +93,13 @@ export function requirePermission(module, action) {
     if (!req.auth || !req.auth.organizationId) {
       return res.status(401).json({ error: 'Authentication required' });
     }
+    if (
+      req.auth.isSuperAdmin ||
+      ['platform_super_admin', 'super_admin'].includes(req.auth.user?.role) ||
+      ['platform_super_admin', 'super_admin'].includes(req.auth.roleSlug)
+    ) {
+      return next();
+    }
     if (!req.auth.permissions || !req.auth.permissions.has(key)) {
       return res.status(403).json({
         error: `Forbidden: missing permission ${key}`,

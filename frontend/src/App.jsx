@@ -97,6 +97,8 @@ export default function App() {
     forbidden,
     error: workspaceError,
     can,
+    activeManagedOrg,
+    exitManagedOrg,
     refreshWorkspace,
     clearWorkspace,
   } = useWorkspace();
@@ -163,10 +165,12 @@ export default function App() {
   const t = translations[lang];
   const overdueCount = dashboardData?.kpis?.overdue_loans || 0;
   const effectiveRole = getEffectiveRole(user);
+  const isManagingTenant = effectiveRole === 'super_admin' && Boolean(activeManagedOrg?.id);
+  const navRole = isManagingTenant ? 'business_owner' : effectiveRole;
 
   const navItems = useMemo(() => {
     if (!user) return [];
-    if (effectiveRole === 'super_admin') {
+    if (navRole === 'super_admin') {
       return [
         {
           id: 'platform_dashboard',
@@ -195,40 +199,40 @@ export default function App() {
       ];
     }
 
-    const allowed = new Set(ROLE_NAV_ALLOWLIST[effectiveRole] || ROLE_NAV_ALLOWLIST.business_owner);
+    const allowed = new Set(ROLE_NAV_ALLOWLIST[navRole] || ROLE_NAV_ALLOWLIST.business_owner);
     const items = (navigation || [])
       .filter((item) => allowed.has(item.id))
       .map((item) => ({
         id: item.id,
-        label: getRoleNavLabel(item.id, effectiveRole, lang, t.nav, item.label),
+        label: getRoleNavLabel(item.id, navRole, lang, t.nav, item.label),
         icon: NAV_ICON_MAP[item.id] || LayoutDashboard,
         badge: item.id === 'loans' && overdueCount > 0 ? overdueCount : null,
       }));
     return items;
-  }, [user, effectiveRole, navigation, t.nav, overdueCount, lang]);
+  }, [user, navRole, navigation, t.nav, overdueCount, lang]);
 
-  // Set role-specific default landing view when user logs in / switches
+  // Set role-specific default landing view when user logs in / switches workspace
   useEffect(() => {
     if (!user) return;
-    setActiveTab(effectiveRole === 'super_admin' ? 'organizations' : 'dashboard');
-  }, [user?.id, effectiveRole]);
+    setActiveTab(navRole === 'super_admin' ? 'organizations' : 'dashboard');
+  }, [user?.id, navRole, activeManagedOrg?.id]);
 
   const groupedNav = useMemo(() => {
-    if (effectiveRole === 'super_admin' || effectiveRole === 'auditor') {
+    if (navRole === 'super_admin' || navRole === 'auditor') {
       return { core: navItems, ops: [] };
     }
     const coreIds = new Set(['dashboard', 'customers', 'loans', 'payments', 'communications', 'calculator']);
     const core = navItems.filter((n) => coreIds.has(n.id));
     const ops = navItems.filter((n) => !coreIds.has(n.id));
     return { core, ops };
-  }, [navItems, effectiveRole]);
+  }, [navItems, navRole]);
 
   // Route Guard: if activeTab is not permitted for the role, redirect to default landing tab
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((n) => n.id === activeTab)) {
-      setActiveTab(effectiveRole === 'super_admin' ? 'organizations' : navItems[0].id);
+      setActiveTab(navRole === 'super_admin' ? 'organizations' : navItems[0].id);
     }
-  }, [navItems, activeTab, effectiveRole]);
+  }, [navItems, activeTab, navRole]);
 
   function triggerRefresh() {
     setRefreshKey((k) => k + 1);
@@ -368,7 +372,7 @@ export default function App() {
               )}
             </div>
             <div className="brand-sub tamil-text">
-              {effectiveRole === 'super_admin'
+              {navRole === 'super_admin'
                 ? 'Platform Console • Atriowings Technologies'
                 : (organization?.name || t.brandSub)}
             </div>
@@ -377,9 +381,9 @@ export default function App() {
 
         <nav className="sidebar-nav" aria-label="Primary">
           <div className="nav-group-label">
-            {effectiveRole === 'super_admin'
+            {navRole === 'super_admin'
               ? (lang === 'ta' ? 'தளம்' : 'Platform')
-              : effectiveRole === 'auditor'
+              : navRole === 'auditor'
                 ? (lang === 'ta' ? 'தணிக்கை பார்வை' : 'Audit View')
                 : operatingMode === 'solo'
                   ? (lang === 'ta' ? 'கடன் செயல்பாடு' : 'Lending')
@@ -664,6 +668,37 @@ export default function App() {
         </header>
 
         <main className="workspace">
+          {isManagingTenant && (
+            <div
+              className="row row-between row-wrap row-gap-2"
+              style={{
+                padding: '8px 14px',
+                marginBottom: 14,
+                borderRadius: 'var(--radius)',
+                background: 'var(--primary-tint)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <div className="row row-gap-2 text-sm">
+                <Building2 size={15} style={{ color: 'var(--primary)' }} />
+                <strong style={{ color: 'var(--accent-highlight)' }}>
+                  {lang === 'ta'
+                    ? `நிர்வகிப்பது: ${activeManagedOrg.name} (Super Admin Mode)`
+                    : `Managing: ${activeManagedOrg.name} (Super Admin Mode)`}
+                </strong>
+              </div>
+              <button
+                type="button"
+                className="btn btn-xs btn-secondary"
+                onClick={async () => {
+                  await exitManagedOrg();
+                  setActiveTab('organizations');
+                }}
+              >
+                ← {lang === 'ta' ? 'தள முகப்புக்குத் திரும்பு' : 'Exit to Platform Console'}
+              </button>
+            </div>
+          )}
           {activeTab === 'dashboard' && (
             <RequirePermission module="dashboard" action="view" lang={lang}>
               <DashboardView
@@ -727,11 +762,11 @@ export default function App() {
               <ReportsView lang={lang} />
             </RequirePermission>
           )}
-          {activeTab === 'platform_dashboard' && effectiveRole === 'super_admin' && (
-            <OrganizationsView lang={lang} showSummary />
+          {activeTab === 'platform_dashboard' && effectiveRole === 'super_admin' && !isManagingTenant && (
+            <OrganizationsView lang={lang} showSummary onEnterWorkspace={() => setActiveTab('dashboard')} />
           )}
-          {activeTab === 'organizations' && effectiveRole === 'super_admin' && (
-            <OrganizationsView lang={lang} />
+          {activeTab === 'organizations' && effectiveRole === 'super_admin' && !isManagingTenant && (
+            <OrganizationsView lang={lang} onEnterWorkspace={() => setActiveTab('dashboard')} />
           )}
           {activeTab === 'branches' && (
             <RequirePermission module="dashboard" action="view" checkModule={false} lang={lang}>

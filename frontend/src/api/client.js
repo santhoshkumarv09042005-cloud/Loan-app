@@ -9,11 +9,30 @@ export function setToken(token) {
   else localStorage.removeItem('fp_token');
 }
 
+export function getActiveManagedOrg() {
+  try {
+    const raw = sessionStorage.getItem('fp_managed_org');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveManagedOrg(org) {
+  if (org && org.id) {
+    sessionStorage.setItem('fp_managed_org', JSON.stringify({ id: org.id, name: org.name, slug: org.slug }));
+  } else {
+    sessionStorage.removeItem('fp_managed_org');
+  }
+}
+
 export async function apiFetch(path, options = {}) {
   const token = getToken();
+  const managedOrg = getActiveManagedOrg();
   const headers = {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(managedOrg?.id ? { 'X-Organization-Id': String(managedOrg.id) } : {}),
     ...(options.headers || {}),
   };
 

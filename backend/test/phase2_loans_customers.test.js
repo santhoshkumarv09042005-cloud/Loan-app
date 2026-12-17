@@ -12,8 +12,8 @@ import { calculateLoanSchedule } from '../src/utils/loanMath.js';
 let server;
 let baseUrl;
 
-async function api(path, { method = 'GET', token, body } = {}) {
-  const headers = {};
+async function api(path, { method = 'GET', token, body, headers: extraHeaders = {} } = {}) {
+  const headers = { ...extraHeaders };
   if (token) headers['Authorization'] = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
@@ -860,5 +860,105 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     });
     assert.equal(blockedLogin.status, 403);
     assert.equal((await api('/api/portal/me', { token: activeCustToken })).status, 403);
+  });
+
+  it('allows super_admin to manage any org via X-Organization-Id while ignoring it for non-super-admins', async () => {
+    const org1 = await createOrgWithUsers('Ctx Switch Org 1');
+    const org2 = await createOrgWithUsers('Ctx Switch Org 2');
+    const pool = await getPool();
+    const hash = await bcrypt.hash('Password@123', 10);
+
+    const superUser = (
+      await pool.query(
+        `INSERT INTO users (organization_id, branch_id, name, email, password_hash, role, branch_name)
+         VALUES ($1, $2, 'Platform Super Admin', $3, $4, 'platform_super_admin', 'Main Branch') RETURNING *`,
+        [org1.orgId, org1.branchId, `super.ctx.${Date.now()}@financepro.in`, hash]
+      )
+    ).rows[0];
+    const rolesRes = await pool.query(`SELECT id FROM roles WHERE organization_id = $1 AND slug = 'business_owner' LIMIT 1`, [
+      org1.orgId,
+    ]);
+    await pool.query(`INSERT INTO user_roles (organization_id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, [
+      org1.orgId,
+      superUser.id,
+      rolesRes.rows[0].id,
+      org1.branchId,
+    ]);
+    const superToken = signToken({ ...superUser, role: 'super_admin' });
+    const org2Headers = { 'X-Organization-Id': String(org2.orgId) };
+
+    // 1. Super admin acting inside org2 can create customer, create/approve loan, add staff, and update workspace settings
+    const custRes = await api('/api/customers', {
+      method: 'POST',
+      token: superToken,
+      headers: org2Headers,
+      body: { full_name: 'OrgTwo Borrower', phone: '9876540001' },
+    });
+    assert.equal(custRes.status, 201);
+    assert.equal(custRes.data.organization_id, org2.orgId);
+
+    const loanRes = await api('/api/loans', {
+      method: 'POST',
+      token: superToken,
+      headers: org2Headers,
+      body: { customer_id: custRes.data.id, principal_amount: 120000, tenure_months: 12, pipeline_stage: 'verification' },
+    });
+    assert.equal(loanRes.status, 201);
+    assert.equal(loanRes.data.loan.organization_id, org2.orgId);
+
+    const approveRes = await api(`/api/loans/${loanRes.data.loan.id}/stage`, {
+      method: 'PATCH',
+      token: superToken,
+      headers: org2Headers,
+      body: { stage: 'approved', reason: 'Super Admin approved in tenant workspace' },
+    });
+    assert.equal(approveRes.status, 200);
+
+    const staffRes = await api('/api/users', {
+      method: 'POST',
+      token: superToken,
+      headers: org2Headers,
+      body: {
+        name: 'OrgTwo Agent',
+        email: `agent.org2.${Date.now()}@ctx.in`,
+        password: 'Password@123',
+        role_slug: 'collection_agent',
+        branch_id: org2.branchId,
+      },
+    });
+    assert.equal(staffRes.status, 201);
+    assert.equal(staffRes.data.user.organization_id, org2.orgId);
+
+    const wsUpd = await api('/api/me/workspace/settings', {
+      method: 'PATCH',
+      token: superToken,
+      headers: org2Headers,
+      body: { operating_mode: 'enterprise' },
+    });
+    assert.equal(wsUpd.status, 200);
+    assert.equal(wsUpd.data.organization.id, org2.orgId);
+
+    // Audit log in org2 records actor_role: 'super_admin'
+    const org2Logs = await api('/api/audit-logs', { token: superToken, headers: org2Headers });
+    assert.equal(org2Logs.status, 200);
+    const custLog = org2Logs.data.find((l) => l.action === 'customer.created' && Number(l.resource_id) === custRes.data.id);
+    assert.ok(custLog);
+    assert.equal(custLog.actor_role, 'super_admin');
+
+    // 2. Business owner from org1 sending X-Organization-Id: org2 is strictly ignored and isolated to org1
+    const owner1ReadOrg2Cust = await api(`/api/customers/${custRes.data.id}`, {
+      token: org1.owner.token,
+      headers: org2Headers,
+    });
+    assert.equal(owner1ReadOrg2Cust.status, 404);
+
+    const owner1MutateOrg2Ws = await api('/api/me/workspace/settings', {
+      method: 'PATCH',
+      token: org1.owner.token,
+      headers: org2Headers,
+      body: { operating_mode: 'solo' },
+    });
+    assert.equal(owner1MutateOrg2Ws.status, 200);
+    assert.equal(owner1MutateOrg2Ws.data.organization.id, org1.orgId);
   });
 });

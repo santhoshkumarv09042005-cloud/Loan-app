@@ -1,12 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { ShieldAlert } from 'lucide-react';
-import { apiFetch, getToken, setToken } from '../api/client';
+import { apiFetch, getToken, setToken, getActiveManagedOrg, setActiveManagedOrg } from '../api/client';
 import { translations } from '../i18n/translations';
 
 const WorkspaceContext = createContext(null);
 
 export function WorkspaceProvider({ children }) {
   const [workspace, setWorkspace] = useState(null);
+  const [activeManagedOrg, setActiveManagedOrgState] = useState(() => getActiveManagedOrg());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [forbidden, setForbidden] = useState(false);
@@ -50,11 +51,28 @@ export function WorkspaceProvider({ children }) {
 
   const clearWorkspace = useCallback(() => {
     setToken(null);
+    setActiveManagedOrg(null);
+    setActiveManagedOrgState(null);
     setWorkspace(null);
     setError(null);
     setForbidden(false);
     setLoading(false);
   }, []);
+
+  const enterManagedOrg = useCallback(
+    async (org) => {
+      setActiveManagedOrg(org);
+      setActiveManagedOrgState(getActiveManagedOrg());
+      return refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  const exitManagedOrg = useCallback(async () => {
+    setActiveManagedOrg(null);
+    setActiveManagedOrgState(null);
+    return refreshWorkspace();
+  }, [refreshWorkspace]);
 
   const permissionSet = useMemo(
     () => new Set(workspace?.permissions || []),
@@ -98,6 +116,9 @@ export function WorkspaceProvider({ children }) {
       forbidden,
       can,
       isModuleEnabled,
+      activeManagedOrg,
+      enterManagedOrg,
+      exitManagedOrg,
       refreshWorkspace,
       clearWorkspace,
     }),

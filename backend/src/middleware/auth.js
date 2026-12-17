@@ -22,6 +22,34 @@ export async function authenticateToken(req, res, next) {
     if (auth.deactivated) {
       return res.status(403).json({ error: 'Account is deactivated. Contact your administrator.' });
     }
+
+    const isSuper =
+      ['platform_super_admin', 'super_admin'].includes(auth.user?.role) ||
+      ['platform_super_admin', 'super_admin'].includes(auth.roleSlug);
+    if (isSuper) {
+      auth.isSuperAdmin = true;
+      auth.recordScope = 'org';
+      auth.approvalLimit = 1000000000;
+      const headerOrgId = req.headers['x-organization-id'];
+      if (headerOrgId !== undefined && String(headerOrgId).trim() !== '') {
+        const targetOrgId = Number(headerOrgId);
+        if (!Number.isInteger(targetOrgId) || targetOrgId <= 0) {
+          return res.status(400).json({ error: 'Invalid X-Organization-Id header' });
+        }
+        const orgCheck = await query('SELECT id FROM organizations WHERE id = $1', [targetOrgId]);
+        if (!orgCheck.rows[0]) {
+          return res.status(404).json({ error: 'Target organization not found' });
+        }
+        auth.organizationId = targetOrgId;
+        auth.actingAsOrg = true;
+        const brRes = await query(
+          'SELECT id FROM branches WHERE organization_id = $1 ORDER BY id ASC LIMIT 1',
+          [targetOrgId]
+        );
+        auth.branchId = brRes.rows[0]?.id ?? null;
+      }
+    }
+
     req.auth = auth;
     req.user = {
       id: auth.userId,
@@ -29,7 +57,7 @@ export async function authenticateToken(req, res, next) {
       branch_id: auth.branchId,
       email: auth.user.email,
       name: auth.user.name,
-      role: auth.roleSlug || auth.user.role,
+      role: isSuper ? 'super_admin' : auth.roleSlug || auth.user.role,
       branch_name: auth.user.branch_name,
     };
     next();
