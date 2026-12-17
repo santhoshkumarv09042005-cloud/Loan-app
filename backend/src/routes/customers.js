@@ -1,4 +1,6 @@
 import express from 'express';
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 import { query, getPool } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
@@ -173,7 +175,7 @@ async function loadCustomer360(req, res) {
     if (!custRes.rows[0]) return res.status(404).json({ error: 'Customer not found' });
 
     const orgId = req.auth.organizationId;
-    const [loansRes, paymentsRes, commsRes, ptpRes, relRes, colRes, verifRes, schedStatsRes] = await Promise.all([
+    const [loansRes, paymentsRes, commsRes, ptpRes, relRes, colRes, verifRes, schedStatsRes, portalRes] = await Promise.all([
       query('SELECT * FROM loans WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC', [id, orgId]),
       query(
         `SELECT p.*, l.loan_number
@@ -220,6 +222,12 @@ async function loadCustomer360(req, res) {
          WHERE l.customer_id = $1 AND l.organization_id = $2`,
         [id, orgId]
       ),
+      query(
+        `SELECT id, login_phone, is_active, must_change_password, last_login_at, disabled_reason, created_at
+         FROM customer_portal_accounts
+         WHERE customer_id = $1 AND organization_id = $2`,
+        [id, orgId]
+      ),
     ]);
 
     const principalOutstanding = loansRes.rows.reduce(
@@ -253,6 +261,7 @@ async function loadCustomer360(req, res) {
       relationships: relRes.rows,
       collateral: colRes.rows,
       verifications: verifRes.rows,
+      portal_account: portalRes.rows[0] || null,
       outstanding_summary: {
         principal_outstanding: +principalOutstanding.toFixed(2),
         interest_outstanding: +interestOutstanding.toFixed(2),
@@ -834,6 +843,170 @@ router.delete('/:id', authenticateToken, requirePermission('customers', 'delete'
     }
 
     res.json({ deleted: true, id: customerId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const PORTAL_PROVISION_ROLES = ['platform_super_admin', 'super_admin', 'business_owner', 'branch_manager', 'loan_officer'];
+
+function generateReadableTempPassword(length = 8) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  const bytes = crypto.randomBytes(length);
+  for (let i = 0; i < length; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+// Staff-provisioned Customer Portal Login (Option 1: Phone + One-Time Temp Password)
+router.post('/:id/portal-access', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
+  try {
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (!PORTAL_PROVISION_ROLES.includes(roleSlug)) {
+      return res.status(403).json({ error: 'Forbidden: role cannot provision customer portal access' });
+    }
+
+    const customerId = Number(req.params.id);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: '',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const custRes = await query(`SELECT * FROM customers WHERE id = $1 AND ${scope.clause}`, [
+      customerId,
+      ...scope.params,
+    ]);
+    const customer = custRes.rows[0];
+    if (!customer) return res.status(404).json({ error: 'Customer not found' });
+
+    const normalizedPhone = normalizeIndianPhone(customer.phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({
+        error: 'Customer must have a valid 10-digit Indian mobile number before enabling portal access',
+      });
+    }
+
+    const tempPassword = generateReadableTempPassword(8);
+    const passwordHash = await bcrypt.hash(tempPassword, 10);
+
+    const existingRes = await query(
+      `SELECT id FROM customer_portal_accounts WHERE customer_id = $1 AND organization_id = $2`,
+      [customerId, req.auth.organizationId]
+    );
+
+    if (existingRes.rows[0]) {
+      await query(
+        `UPDATE customer_portal_accounts
+         SET login_phone = $1,
+             password_hash = $2,
+             must_change_password = TRUE,
+             is_active = TRUE,
+             disabled_reason = NULL,
+             provisioned_by = $3,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $4`,
+        [normalizedPhone, passwordHash, req.auth.userId, existingRes.rows[0].id]
+      );
+    } else {
+      await query(
+        `INSERT INTO customer_portal_accounts
+         (organization_id, customer_id, login_phone, password_hash, must_change_password, is_active, provisioned_by)
+         VALUES ($1, $2, $3, $4, TRUE, TRUE, $5)`,
+        [req.auth.organizationId, customerId, normalizedPhone, passwordHash, req.auth.userId]
+      );
+    }
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: existingRes.rows[0] ? 'customer_portal.password_reset' : 'customer_portal.provisioned',
+      resourceType: 'customer_portal',
+      resourceId: customerId,
+      afterState: { login_phone: normalizedPhone, must_change_password: true, is_active: true },
+      req,
+    });
+
+    res.status(201).json({
+      loginPhone: normalizedPhone,
+      temporaryPassword: tempPassword,
+      mustChangePassword: true,
+    });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Another customer in this organization already uses this phone for portal login' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Disable / Re-enable Customer Portal Access (mandatory reason)
+router.patch('/:id/portal-access/status', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
+  try {
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (!PORTAL_PROVISION_ROLES.includes(roleSlug)) {
+      return res.status(403).json({ error: 'Forbidden: role cannot modify customer portal access' });
+    }
+
+    const { is_active, reason } = req.body || {};
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ error: 'is_active boolean is required' });
+    }
+    const validReason = validateAuditReason(reason);
+    if (!validReason) {
+      return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
+    }
+
+    const customerId = Number(req.params.id);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: '',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const custRes = await query(`SELECT id FROM customers WHERE id = $1 AND ${scope.clause}`, [
+      customerId,
+      ...scope.params,
+    ]);
+    if (!custRes.rows[0]) return res.status(404).json({ error: 'Customer not found' });
+
+    const beforeRes = await query(
+      `SELECT id, is_active FROM customer_portal_accounts WHERE customer_id = $1 AND organization_id = $2`,
+      [customerId, req.auth.organizationId]
+    );
+    if (!beforeRes.rows[0]) {
+      return res.status(404).json({ error: 'Customer portal account has not been provisioned yet' });
+    }
+
+    const { rows } = await query(
+      `UPDATE customer_portal_accounts
+       SET is_active = $1,
+           disabled_reason = $2,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3
+       RETURNING id, login_phone, is_active, must_change_password, last_login_at, disabled_reason`,
+      [is_active, is_active ? null : validReason, beforeRes.rows[0].id]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: is_active ? 'customer_portal.enabled' : 'customer_portal.disabled',
+      resourceType: 'customer_portal',
+      resourceId: customerId,
+      reason: validReason,
+      beforeState: { is_active: beforeRes.rows[0].is_active },
+      afterState: { is_active },
+      req,
+    });
+
+    res.json({ portal_account: rows[0] });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

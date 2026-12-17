@@ -740,4 +740,106 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     assert.equal(superModeUpd.status, 200);
     assert.equal(superModeUpd.data.organization.operating_mode, 'enterprise');
   });
+
+  it('supports staff-provisioned Customer Portal login, forced password change, and strict staff endpoint isolation', async () => {
+    const org = await createOrgWithUsers('Portal Org');
+
+    // Provision an auditor and a collection agent in org
+    const auditorEmail = `auditor.${Date.now()}@portal.in`;
+    const agentEmail = `agent.${Date.now()}@portal.in`;
+    await api('/api/users', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { name: 'Portal Auditor', email: auditorEmail, password: 'Password@123', role_slug: 'auditor', branch_id: org.branchId },
+    });
+    const agRes = await api('/api/users', {
+      method: 'POST',
+      token: org.owner.token,
+      body: { name: 'Portal Agent', email: agentEmail, password: 'Password@123', role_slug: 'collection_agent', branch_id: org.branchId },
+    });
+    const auditorToken = (await api('/api/auth/login', { method: 'POST', body: { email: auditorEmail, password: 'Password@123' } })).data.token;
+    const agentToken = (await api('/api/auth/login', { method: 'POST', body: { email: agentEmail, password: 'Password@123' } })).data.token;
+
+    // Loan officer creates a customer & loan
+    const custPhone = '9876598765';
+    const custRes = await api('/api/customers', {
+      method: 'POST',
+      token: org.officer.token,
+      body: { full_name: 'Portal Borrower', phone: custPhone },
+    });
+    assert.equal(custRes.status, 201);
+    const custId = custRes.data.id;
+
+    // Assign to agent so agent can see customer, yet agent & auditor MUST be blocked from provisioning portal login (403)
+    await api(`/api/customers/${custId}`, {
+      method: 'PATCH',
+      token: org.owner.token,
+      body: { assigned_agent_id: agRes.data.user.id },
+    });
+
+    const agentProv = await api(`/api/customers/${custId}/portal-access`, { method: 'POST', token: agentToken });
+    assert.equal(agentProv.status, 403);
+
+    const auditorProv = await api(`/api/customers/${custId}/portal-access`, { method: 'POST', token: auditorToken });
+    assert.equal(auditorProv.status, 403);
+
+    // Loan officer provisions customer portal access -> 201
+    const prov = await api(`/api/customers/${custId}/portal-access`, { method: 'POST', token: org.officer.token });
+    assert.equal(prov.status, 201);
+    assert.equal(prov.data.loginPhone, custPhone);
+    assert.ok(prov.data.temporaryPassword && prov.data.temporaryPassword.length >= 8);
+    assert.equal(prov.data.mustChangePassword, true);
+
+    // Customer logs in with temp password
+    const custLogin = await api('/api/customer-auth/login', {
+      method: 'POST',
+      body: { phone: custPhone, password: prov.data.temporaryPassword },
+    });
+    assert.equal(custLogin.status, 200);
+    assert.equal(custLogin.data.mustChangePassword, true);
+    const tempToken = custLogin.data.token;
+
+    // /api/portal/me blocked until password is changed (403)
+    const blockedPortal = await api('/api/portal/me', { token: tempToken });
+    assert.equal(blockedPortal.status, 403);
+
+    // Customer JWT strictly blocked from ALL staff endpoints (403)
+    assert.equal((await api('/api/customers', { token: tempToken })).status, 403);
+    assert.equal((await api('/api/loans', { token: tempToken })).status, 403);
+    assert.equal((await api('/api/users', { token: tempToken })).status, 403);
+    assert.equal((await api('/api/audit-logs', { token: tempToken })).status, 403);
+
+    // Customer changes password -> receives unlocked token
+    const chgPw = await api('/api/customer-auth/change-password', {
+      method: 'POST',
+      token: tempToken,
+      body: { newPassword: 'NewPortalPass@123' },
+    });
+    assert.equal(chgPw.status, 200);
+    assert.equal(chgPw.data.mustChangePassword, false);
+    const activeCustToken = chgPw.data.token;
+
+    // Customer fetches /api/portal/me -> 200
+    const portalMe = await api('/api/portal/me', { token: activeCustToken });
+    assert.equal(portalMe.status, 200);
+    assert.equal(portalMe.data.customer.id, custId);
+
+    // Still blocked from staff endpoints even after password change (403)
+    assert.equal((await api('/api/customers', { token: activeCustToken })).status, 403);
+
+    // Staff disables portal access with reason -> login & /api/portal/me blocked (403)
+    const disableRes = await api(`/api/customers/${custId}/portal-access/status`, {
+      method: 'PATCH',
+      token: org.owner.token,
+      body: { is_active: false, reason: 'Customer requested suspension' },
+    });
+    assert.equal(disableRes.status, 200);
+
+    const blockedLogin = await api('/api/customer-auth/login', {
+      method: 'POST',
+      body: { phone: custPhone, password: 'NewPortalPass@123' },
+    });
+    assert.equal(blockedLogin.status, 403);
+    assert.equal((await api('/api/portal/me', { token: activeCustToken })).status, 403);
+  });
 });

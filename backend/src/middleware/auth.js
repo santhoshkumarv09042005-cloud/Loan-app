@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { query } from '../db/index.js';
 import { loadAuthContext } from './authz.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'financepro_dev_secret_change_in_production';
@@ -11,6 +12,9 @@ export async function authenticateToken(req, res, next) {
   }
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.tokenType === 'customer') {
+      return res.status(403).json({ error: 'Customer portal tokens cannot access staff endpoints' });
+    }
     const auth = await loadAuthContext(decoded.id);
     if (!auth) {
       return res.status(401).json({ error: 'User no longer exists' });
@@ -37,6 +41,7 @@ export async function authenticateToken(req, res, next) {
 export function signToken(user) {
   return jwt.sign(
     {
+      tokenType: 'staff',
       id: user.id,
       organization_id: user.organization_id,
       branch_id: user.branch_id ?? null,
@@ -48,4 +53,55 @@ export function signToken(user) {
     JWT_SECRET,
     { expiresIn: '7d' }
   );
+}
+
+export function signCustomerToken(account) {
+  return jwt.sign(
+    {
+      tokenType: 'customer',
+      accountId: account.id,
+      customerId: account.customer_id,
+      organizationId: account.organization_id,
+      mustChangePassword: Boolean(account.must_change_password),
+    },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+}
+
+export async function requireCustomerAuth(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+  if (!token) {
+    return res.status(401).json({ error: 'Customer authentication required' });
+  }
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.tokenType !== 'customer') {
+      return res.status(403).json({ error: 'Only customer portal tokens are permitted here' });
+    }
+    const { rows } = await query(
+      `SELECT id, organization_id, customer_id, login_phone, must_change_password, is_active
+       FROM customer_portal_accounts
+       WHERE id = $1 AND customer_id = $2 AND organization_id = $3`,
+      [decoded.accountId, decoded.customerId, decoded.organizationId]
+    );
+    const account = rows[0];
+    if (!account) {
+      return res.status(401).json({ error: 'Customer portal account not found' });
+    }
+    if (account.is_active === false) {
+      return res.status(403).json({ error: 'Portal access is disabled. Contact your branch.' });
+    }
+    req.customerAuth = {
+      accountId: account.id,
+      customerId: account.customer_id,
+      organizationId: account.organization_id,
+      loginPhone: account.login_phone,
+      mustChangePassword: Boolean(account.must_change_password),
+    };
+    next();
+  } catch {
+    return res.status(403).json({ error: 'Invalid or expired customer token' });
+  }
 }

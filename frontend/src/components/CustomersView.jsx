@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle, Pencil, UserX, UserCheck } from 'lucide-react';
+import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle, Pencil, UserX, UserCheck, KeyRound, Copy, Check } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -31,9 +31,15 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   const roleSlug = user?.role || '';
   const isAgentOnly = roleSlug === 'collection_agent';
   const canEditCustomer = can('customers', 'edit') && roleSlug !== 'auditor';
+  const canProvisionPortal = ['super_admin', 'platform_super_admin', 'business_owner', 'branch_manager', 'loan_officer'].includes(roleSlug);
   const canDeleteCustomer =
     can('customers', 'delete') &&
     ['super_admin', 'platform_super_admin', 'business_owner'].includes(roleSlug);
+
+  const [portalCreds, setPortalCreds] = useState(null);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalError, setPortalError] = useState('');
+  const [copiedPortalCreds, setCopiedPortalCreds] = useState(false);
 
   useEffect(() => {
     loadCustomers();
@@ -52,6 +58,23 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   async function openDetail(id) {
     const data = await apiFetch(`/customers/${id}`);
     setDetail(data);
+  }
+
+  async function handleProvisionPortal(customerId) {
+    setPortalBusy(true);
+    setPortalError('');
+    try {
+      const res = await apiFetch(`/customers/${customerId}/portal-access`, {
+        method: 'POST',
+      });
+      setPortalCreds(res);
+      setCopiedPortalCreds(false);
+      await openDetail(customerId);
+    } catch (err) {
+      setPortalError(err.message);
+    } finally {
+      setPortalBusy(false);
+    }
   }
 
   async function handleSaveEditCustomer(e) {
@@ -125,6 +148,14 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
           body: JSON.stringify({ reason }),
         });
         if (detail?.customer?.id === customer.id) setDetail(null);
+      } else if (mode === 'portal_disable' || mode === 'portal_enable') {
+        await apiFetch(`/customers/${customer.id}/portal-access/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: mode === 'portal_enable', reason }),
+        });
+        if (detail?.customer?.id === customer.id) {
+          await openDetail(customer.id);
+        }
       } else {
         await apiFetch(`/customers/${customer.id}/status`, {
           method: 'PATCH',
@@ -404,6 +435,82 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
               ))}
               {detail.communications.length === 0 && <div className="muted text-sm">{lang === 'ta' ? 'தொடர்புகள் இல்லை.' : 'No communications logged yet.'}</div>}
             </div>
+
+            {/* Customer Portal Access Section */}
+            {canProvisionPortal && (
+              <div
+                style={{
+                  marginTop: 18,
+                  padding: '14px 16px',
+                  borderRadius: 'var(--radius)',
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div className="row row-between row-wrap row-gap-2" style={{ marginBottom: 8 }}>
+                  <div className="row row-gap-2">
+                    <KeyRound size={16} style={{ color: 'var(--primary)' }} />
+                    <strong className="text-md tamil-text">
+                      {lang === 'ta' ? 'வாடிக்கையாளர் போர்ட்டல் அணுகல்' : 'Customer Portal Access'}
+                    </strong>
+                    {detail.portal_account ? (
+                      <span className={`badge badge-dot ${detail.portal_account.is_active ? 'badge-active' : 'badge-overdue'}`}>
+                        {detail.portal_account.is_active
+                          ? (lang === 'ta' ? 'செயலில்' : 'Active')
+                          : (lang === 'ta' ? 'முடக்கப்பட்டது' : 'Disabled')}
+                      </span>
+                    ) : (
+                      <span className="pill-meta">{lang === 'ta' ? 'செயல்படுத்தப்படவில்லை' : 'Not Enabled'}</span>
+                    )}
+                  </div>
+                  <div className="row row-gap-2 row-wrap">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={portalBusy}
+                      onClick={() => handleProvisionPortal(detail.customer.id)}
+                    >
+                      <KeyRound size={13} />
+                      {detail.portal_account
+                        ? (lang === 'ta' ? 'தற்காலிக கடவுச்சொல் மீட்டமை' : 'Reset Temp Password')
+                        : (lang === 'ta' ? 'போர்ட்டல் உள்நுழைவு இயக்கு' : 'Enable Portal Login')}
+                    </button>
+                    {detail.portal_account && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        disabled={portalBusy}
+                        onClick={() => {
+                          setReasonAction({
+                            mode: detail.portal_account.is_active ? 'portal_disable' : 'portal_enable',
+                            customer: detail.customer,
+                          });
+                          setDeleteError('');
+                        }}
+                      >
+                        {detail.portal_account.is_active
+                          ? (lang === 'ta' ? 'அணுகலை முடக்கு' : 'Disable Access')
+                          : (lang === 'ta' ? 'அணுகலை இயக்கு' : 'Re-enable Access')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {portalError && (
+                  <div className="alert alert-danger" style={{ marginTop: 8 }}>
+                    <AlertTriangle size={14} />
+                    <span>{portalError}</span>
+                  </div>
+                )}
+                {detail.portal_account && (
+                  <div className="text-xs muted">
+                    {lang === 'ta' ? 'உள்நுழைவு எண்:' : 'Login Phone:'} <strong>{detail.portal_account.login_phone}</strong>
+                    {detail.portal_account.must_change_password && (
+                      <> • {lang === 'ta' ? 'முதல் உள்நுழைவில் கடவுச்சொல் மாற்ற வேண்டும்' : 'Pending first-login password change'}</>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -507,6 +614,60 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
         </div>
       )}
 
+      {/* One-Time Temporary Portal Credentials Modal */}
+      {portalCreds && (
+        <div className="modal-backdrop" onClick={() => setPortalCreds(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title tamil-text">
+                  {lang === 'ta' ? 'வாடிக்கையாளர் போர்ட்டல் விவரங்கள்' : 'Customer Portal Credentials'}
+                </h2>
+                <div className="modal-subtitle">
+                  {lang === 'ta' ? 'ஒரு முறை மட்டும் காட்டப்படும்' : 'Shown once — share securely with the customer'}
+                </div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setPortalCreds(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="stack stack-gap-2" style={{ marginBottom: 16 }}>
+              <div className="list-item row row-between">
+                <span className="muted text-sm">{lang === 'ta' ? 'மொபைல் எண்' : 'Login Phone'}</span>
+                <strong className="tabular">{portalCreds.loginPhone}</strong>
+              </div>
+              <div className="list-item row row-between">
+                <span className="muted text-sm">{lang === 'ta' ? 'தற்காலிக கடவுச்சொல்' : 'Temporary Password'}</span>
+                <strong className="mono">{portalCreds.temporaryPassword}</strong>
+              </div>
+            </div>
+            <p className="text-xs muted tamil-text" style={{ marginBottom: 14 }}>
+              {lang === 'ta'
+                ? 'முதல் உள்நுழைவின் போது வாடிக்கையாளர் புதிய கடவுச்சொல்லை அமைக்க வேண்டும்.'
+                : 'The customer will be required to set a new password on their first login.'}
+            </p>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  navigator.clipboard.writeText(
+                    `FinancePro Customer Portal\nPhone: ${portalCreds.loginPhone}\nTemporary Password: ${portalCreds.temporaryPassword}`
+                  );
+                  setCopiedPortalCreds(true);
+                }}
+              >
+                {copiedPortalCreds ? <Check size={14} /> : <Copy size={14} />}
+                {copiedPortalCreds ? (lang === 'ta' ? 'நகலெடுக்கப்பட்டது' : 'Copied') : (lang === 'ta' ? 'விவரங்களை நகலெடு' : 'Copy Credentials')}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setPortalCreds(null)}>
+                {lang === 'ta' ? 'முடிந்தது' : 'Done'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mandatory Reason Modal for Customer Delete / Deactivate */}
       {reasonAction && (
         <ReasonModal
@@ -514,6 +675,10 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
           title={
             reasonAction.mode === 'delete'
               ? (lang === 'ta' ? 'வாடிக்கையாளரை நீக்கவா?' : 'Delete Customer?')
+              : reasonAction.mode === 'portal_disable'
+                ? (lang === 'ta' ? 'போர்ட்டல் அணுகலை முடக்கவா?' : 'Disable Portal Access?')
+                : reasonAction.mode === 'portal_enable'
+                  ? (lang === 'ta' ? 'போர்ட்டல் அணுகலை இயக்கவா?' : 'Re-enable Portal Access?')
               : reasonAction.mode === 'deactivate'
                 ? (lang === 'ta' ? 'வாடிக்கையாளரை முடக்கவா?' : 'Deactivate Customer?')
                 : (lang === 'ta' ? 'வாடிக்கையாளரை செயல்படுத்தவா?' : 'Reactivate Customer?')
@@ -524,6 +689,14 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
               ? (lang === 'ta'
                   ? 'கடன் மற்றும் வசூல் வரலாறு இல்லாததால் இந்த வாடிக்கையாளரை நிரந்தரமாக நீக்கலாம்.'
                   : 'This customer has zero loan/payment history and will be permanently deleted.')
+              : reasonAction.mode === 'portal_disable'
+                ? (lang === 'ta'
+                    ? 'வாடிக்கையாளர் போர்ட்டலில் உள்நுழைவது உடனடியாக நிறுத்தப்படும்.'
+                    : 'Customer will immediately be blocked from signing in to the Customer Portal.')
+                : reasonAction.mode === 'portal_enable'
+                  ? (lang === 'ta'
+                      ? 'வாடிக்கையாளர் போர்ட்டல் உள்நுழைவு மீண்டும் அனுமதிக்கப்படும்.'
+                      : 'Customer will be able to sign in to the Customer Portal again.')
               : reasonAction.mode === 'deactivate'
                 ? (lang === 'ta'
                     ? 'வாடிக்கையாளர் முடக்கப்படுவார், ஆனால் அனைத்து கடன் & வசூல் வரலாறும் பாதுகாக்கப்படும்.'
@@ -535,11 +708,15 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
           confirmLabel={
             reasonAction.mode === 'delete'
               ? (lang === 'ta' ? 'நிரந்தரமாக நீக்கு' : 'Delete Customer')
+              : reasonAction.mode === 'portal_disable'
+                ? (lang === 'ta' ? 'அணுகலை முடக்கு' : 'Disable Access')
+                : reasonAction.mode === 'portal_enable'
+                  ? (lang === 'ta' ? 'அணுகலை இயக்கு' : 'Re-enable Access')
               : reasonAction.mode === 'deactivate'
                 ? (lang === 'ta' ? 'முடக்கு' : 'Deactivate Customer')
                 : (lang === 'ta' ? 'செயல்படுத்து' : 'Reactivate Customer')
           }
-          confirmTone={reasonAction.mode === 'reactivate' ? 'btn-primary' : 'btn-danger'}
+          confirmTone={reasonAction.mode === 'reactivate' || reasonAction.mode === 'portal_enable' ? 'btn-primary' : 'btn-danger'}
           busy={deleting}
           error={deleteError}
           onClose={() => setReasonAction(null)}

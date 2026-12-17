@@ -28,6 +28,7 @@ import { translations } from './i18n/translations';
 import { useWorkspace, RequirePermission } from './context/WorkspaceContext';
 import { ThemeToggle, useTheme } from './context/ThemeContext';
 import AuthScreen from './components/AuthScreen';
+import CustomerPortalView from './components/CustomerPortalView';
 import DashboardView from './components/DashboardView';
 import LoansView from './components/LoansView';
 import CustomersView from './components/CustomersView';
@@ -90,6 +91,14 @@ export default function App() {
 
   const [dbEngine, setDbEngine] = useState('PostgreSQL');
   const [lang, setLang] = useState('en');
+  const [customerSession, setCustomerSession] = useState(() => {
+    try {
+      const raw = localStorage.getItem('financepro_customer_session');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
   const [activeTab, setActiveTab] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -288,6 +297,24 @@ export default function App() {
     );
   }
 
+  if (customerSession?.token) {
+    return (
+      <CustomerPortalView
+        session={customerSession}
+        lang={lang}
+        setLang={setLang}
+        onUpdateSession={(next) => {
+          setCustomerSession(next);
+          localStorage.setItem('financepro_customer_session', JSON.stringify(next));
+        }}
+        onSignOut={() => {
+          setCustomerSession(null);
+          localStorage.removeItem('financepro_customer_session');
+        }}
+      />
+    );
+  }
+
   if (!user) {
     return (
       <AuthScreen
@@ -296,6 +323,10 @@ export default function App() {
         onAuthenticated={async (_u, engine) => {
           if (engine) setDbEngine(engine);
           await refreshWorkspace();
+        }}
+        onCustomerAuthenticated={(data) => {
+          setCustomerSession(data);
+          localStorage.setItem('financepro_customer_session', JSON.stringify(data));
         }}
       />
     );
