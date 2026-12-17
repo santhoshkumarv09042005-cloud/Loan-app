@@ -30,9 +30,14 @@ export async function initDatabase() {
 
     if (mode !== 'memory') {
       try {
+        const needsSsl = /neon\.tech|sslmode=require/i.test(connectionString);
+        const sanitizedConn = connectionString.replace(/([?&])channel_binding=require(&?)/i, (m, p1, p2) =>
+          p2 ? p1 : ''
+        );
         const pool = new Pool({
-          connectionString,
-          connectionTimeoutMillis: 2500,
+          connectionString: sanitizedConn,
+          connectionTimeoutMillis: 10000,
+          ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}),
         });
         await pool.query('SELECT 1');
         activePool = pool;
