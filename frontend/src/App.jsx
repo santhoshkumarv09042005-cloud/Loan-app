@@ -230,6 +230,56 @@ export default function App() {
     return { core, ops };
   }, [navItems, navRole]);
 
+  const fabActions = useMemo(() => {
+    const operationalTabs = new Set(['dashboard', 'customers', 'loans', 'payments']);
+    if (!user || navRole === 'super_admin' || navRole === 'auditor' || !operationalTabs.has(activeTab)) {
+      return [];
+    }
+    const allowCustomer = ['business_owner', 'branch_manager', 'loan_officer'].includes(navRole) && can('customers', 'create');
+    const allowLoan = ['business_owner', 'branch_manager', 'loan_officer'].includes(navRole) && can('loans', 'create');
+    const allowPayment = ['business_owner', 'branch_manager', 'collection_agent'].includes(navRole) && can('payments', 'create');
+
+    const actions = [];
+    if (allowCustomer) {
+      actions.push({
+        id: 'add_customer',
+        label: t.actions.addCustomer,
+        icon: UserPlus,
+        onClick: () => {
+          setFabOpen(false);
+          setShowAddCustomer(true);
+        },
+      });
+    }
+    if (allowLoan) {
+      actions.push({
+        id: 'create_loan',
+        label: t.actions.createLoan,
+        icon: FileSpreadsheet,
+        onClick: () => {
+          setFabOpen(false);
+          setShowCreateLoan(true);
+        },
+      });
+    }
+    if (allowPayment) {
+      actions.push({
+        id: 'record_payment',
+        label: t.actions.recordPayment,
+        icon: IndianRupee,
+        onClick: () => {
+          setFabOpen(false);
+          handleOpenRecordPayment(null);
+        },
+      });
+    }
+    return actions;
+  }, [user, navRole, activeTab, can, t.actions]);
+
+  useEffect(() => {
+    setFabOpen(false);
+  }, [activeTab]);
+
   // Route Guard: if activeTab is not permitted for the role, redirect to default landing tab
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((n) => n.id === activeTab)) {
@@ -830,50 +880,25 @@ export default function App() {
       )}
 
       {/* Mobile Floating Quick Action Button (FAB) */}
-      {(can('customers', 'create') || can('loans', 'create') || can('payments', 'create')) && (
+      {fabActions.length > 0 && (
         <div className="mobile-fab-wrap" ref={fabRef}>
           {fabOpen && (
             <div className="fab-menu" role="menu">
               <div className="dropdown-header">{lang === 'ta' ? 'விரைவு செயல்' : 'Quick Action'}</div>
-              {can('customers', 'create') && (
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setFabOpen(false);
-                    setShowAddCustomer(true);
-                  }}
-                >
-                  <UserPlus size={15} strokeWidth={1.7} />
-                  {t.actions.addCustomer}
-                </button>
-              )}
-              {can('loans', 'create') && (
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setFabOpen(false);
-                    setShowCreateLoan(true);
-                  }}
-                >
-                  <FileSpreadsheet size={15} strokeWidth={1.7} />
-                  {t.actions.createLoan}
-                </button>
-              )}
-              {can('payments', 'create') && (
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setFabOpen(false);
-                    handleOpenRecordPayment(null);
-                  }}
-                >
-                  <IndianRupee size={15} strokeWidth={1.7} />
-                  {t.actions.recordPayment}
-                </button>
-              )}
+              {fabActions.map((act) => {
+                const Icon = act.icon;
+                return (
+                  <button
+                    key={act.id}
+                    type="button"
+                    className="dropdown-item"
+                    onClick={act.onClick}
+                  >
+                    <Icon size={15} strokeWidth={1.7} />
+                    {act.label}
+                  </button>
+                );
+              })}
             </div>
           )}
           <button

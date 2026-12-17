@@ -117,56 +117,22 @@ export default function AuthScreen({ onAuthenticated, onCustomerAuthenticated, l
             letterSpacing: '-0.02em',
           }}
         >
-          {lang === 'ta' ? 'உங்களை வரவேற்கிறோம்' : 'Welcome back'}
+          {loginMode === 'customer'
+            ? (lang === 'ta' ? 'வாடிக்கையாளர் போர்டல்' : 'Customer Portal')
+            : (lang === 'ta' ? 'நிர்வாகம் & குழு உள்நுழைவு' : 'Admin & Team Login')}
         </h1>
         <p
           className="tamil-text"
           style={{
-            margin: '4px 0 16px',
+            margin: '4px 0 20px',
             fontSize: 13,
             color: 'var(--text-muted)',
           }}
         >
           {loginMode === 'customer'
-            ? (lang === 'ta' ? 'வாடிக்கையாளர் போர்ட்டல் உள்நுழைவு' : 'Sign in to Customer Portal')
+            ? (lang === 'ta' ? 'உங்கள் பதிவு செய்யப்பட்ட மொபைல் எண்ணுடன் உள்நுழையவும்' : 'Sign in with your registered mobile number')
             : (lang === 'ta' ? 'FinancePro-வில் உள்நுழையவும்' : 'Sign in to FinancePro')}
         </p>
-
-        {/* Staff vs Customer Portal Switcher */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: 4,
-            padding: 4,
-            borderRadius: 'var(--radius)',
-            background: 'var(--bg-chip)',
-            marginBottom: 18,
-          }}
-        >
-          <button
-            type="button"
-            className={`btn btn-sm ${loginMode === 'staff' ? 'btn-primary' : 'btn-ghost'}`}
-            style={{ height: 34, borderRadius: 'var(--radius-sm)' }}
-            onClick={() => {
-              setLoginMode('staff');
-              setError('');
-            }}
-          >
-            {lang === 'ta' ? 'பணியாளர்' : 'Staff Login'}
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${loginMode === 'customer' ? 'btn-primary' : 'btn-ghost'}`}
-            style={{ height: 34, borderRadius: 'var(--radius-sm)' }}
-            onClick={() => {
-              setLoginMode('customer');
-              setError('');
-            }}
-          >
-            {lang === 'ta' ? 'வாடிக்கையாளர்' : 'Customer Portal'}
-          </button>
-        </div>
 
         {error && (
           <div className="alert alert-danger" style={{ marginBottom: 16 }}>
@@ -240,10 +206,42 @@ export default function AuthScreen({ onAuthenticated, onCustomerAuthenticated, l
           </button>
         </form>
 
+        <div
+          style={{
+            marginTop: 18,
+            paddingTop: 14,
+            borderTop: '1px solid var(--border-inner)',
+            textAlign: 'center',
+          }}
+        >
+          <button
+            type="button"
+            className="tamil-text"
+            onClick={() => {
+              setLoginMode(loginMode === 'customer' ? 'staff' : 'customer');
+              setError('');
+              setPassword('');
+            }}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: '4px 6px',
+              cursor: 'pointer',
+              fontSize: 13,
+              fontWeight: 500,
+              color: 'var(--primary)',
+            }}
+          >
+            {loginMode === 'customer'
+              ? (lang === 'ta' ? '← நிர்வாகம் & குழு உள்நுழைவுக்குத் திரும்பு' : '← Back to Admin & Team Login')
+              : (lang === 'ta' ? 'நீங்கள் வாடிக்கையாளராக இருந்தால், இங்கே கிளிக் செய்யவும்' : "If you're a customer, click here")}
+          </button>
+        </div>
+
         <p
           className="tamil-text"
           style={{
-            margin: '16px 0 0',
+            margin: '10px 0 0',
             fontSize: 12,
             color: 'var(--text-muted)',
             textAlign: 'center',
