@@ -21,8 +21,21 @@ export default function DashboardView({
   onOpenRecordPayment,
   onOpenCreateLoan,
 }) {
-  const { can } = useWorkspace();
+  const { can, user, organization } = useWorkspace();
   const t = translations[lang];
+
+  const greetingText = useMemo(() => {
+    const hour = new Date().getHours();
+    const displayName =
+      user?.name || user?.role || organization?.name || (lang === 'ta' ? 'பயனர்' : 'User');
+    if (hour >= 5 && hour < 12) {
+      return lang === 'ta' ? `காலை வணக்கம், ${displayName}` : `Good morning, ${displayName}`;
+    }
+    if (hour >= 12 && hour < 17) {
+      return lang === 'ta' ? `மதிய வணக்கம், ${displayName}` : `Good afternoon, ${displayName}`;
+    }
+    return lang === 'ta' ? `மாலை வணக்கம், ${displayName}` : `Good evening, ${displayName}`;
+  }, [lang, user, organization]);
 
   // Portfolio trend (synthesized from recent payments to keep logic-free & no mock schema changes)
   const collectionTrend = useMemo(() => {
@@ -80,21 +93,50 @@ export default function DashboardView({
 
   return (
     <div className="grid-12">
-      {(can('payments', 'create') || can('loans', 'create')) && (
-        <div className="col-12 row row-end row-wrap row-gap-2">
-          {can('payments', 'create') && (
-            <button className="btn btn-secondary" onClick={onOpenRecordPayment}>
-              <IndianRupee size={15} strokeWidth={1.7} />
-              {t.actions.recordPayment}
-            </button>
-          )}
-          {can('loans', 'create') && (
-            <button className="btn btn-primary" onClick={onOpenCreateLoan}>
-              <span style={{ fontSize: 16, lineHeight: 0 }}>+</span> {t.actions.createLoan}
-            </button>
-          )}
+      <div className="col-12 page-header">
+        <div style={{ minWidth: 0 }}>
+          <h2
+            className="tamil-text"
+            style={{
+              margin: 0,
+              fontSize: 20,
+              fontWeight: 600,
+              lineHeight: 1.3,
+              letterSpacing: '-0.015em',
+              color: 'var(--text-primary)',
+            }}
+          >
+            {greetingText}
+          </h2>
+          <p
+            className="tamil-text"
+            style={{
+              margin: '2px 0 0',
+              fontSize: 13,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            {lang === 'ta'
+              ? 'இன்றைய கடன் மற்றும் வசூல் நிலவரம்'
+              : 'Here’s today’s lending & collection overview'}
+          </p>
         </div>
-      )}
+        {(can('payments', 'create') || can('loans', 'create')) && (
+          <div className="page-actions">
+            {can('payments', 'create') && (
+              <button className="btn btn-secondary" onClick={onOpenRecordPayment}>
+                <IndianRupee size={15} strokeWidth={1.7} />
+                {t.actions.recordPayment}
+              </button>
+            )}
+            {can('loans', 'create') && (
+              <button className="btn btn-primary" onClick={onOpenCreateLoan}>
+                <span style={{ fontSize: 16, lineHeight: 0 }}>+</span> {t.actions.createLoan}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* KPI row */}
       <div className="col-3 card kpi-card">
