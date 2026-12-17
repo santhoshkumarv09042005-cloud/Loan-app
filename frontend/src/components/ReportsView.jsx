@@ -86,11 +86,6 @@ export default function ReportsView({ lang }) {
       <div className="col-12 page-header">
         <div>
           <h1 className="page-title tamil-text">{t.nav.reports}</h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'கடன் போர்ட்ஃபோலியோ ஆரோக்கியம், வசூல் முறை பகிர்வு, மற்றும் நிலுவை aging ஏற்றுமதி.'
-              : 'Portfolio health, payment channel mix, and overdue aging export.'}
-          </p>
         </div>
         {can('reports', 'export') && (
           <div className="page-actions">

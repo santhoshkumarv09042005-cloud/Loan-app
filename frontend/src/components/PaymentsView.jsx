@@ -49,11 +49,6 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment }) 
       <div className="col-12 page-header">
         <div>
           <h1 className="page-title tamil-text">{t.nav.payments}</h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'அசல் மற்றும் வட்டி பிரிவுடன் கூடிய அனைத்து வசூல் ரசீதுகள்.'
-              : 'All recorded repayments with automatic Principal & Interest allocation.'}
-          </p>
         </div>
         {can('payments', 'create') && (
           <div className="page-actions">

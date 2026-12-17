@@ -86,11 +86,6 @@ export default function DashboardView({
           <h1 className="page-title tamil-text">
             {lang === 'ta' ? 'கடன் செயல்பாட்டு முகப்பு' : 'Portfolio Overview'}
           </h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'அசல், வட்டி மற்றும் நிலுவை விவரங்கள்.'
-              : 'Principal, interest collected, overdue exposure & actionable collections queue.'}
-          </p>
         </div>
         <div className="page-actions">
           {can('payments', 'create') && (

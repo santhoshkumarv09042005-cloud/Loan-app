@@ -8,28 +8,31 @@
    1. DESIGN TOKENS
 --------------------------------------------------------------------------- */
 :root {
-  /* --- Default Light Theme --- */
-  --bg-main: #FAFAFA;
-  --bg-sidebar: #F4F4F5;
+  /* --- Default Light Theme (STEP 2 Tokens) --- */
+  --bg-main: #FFFFFF;
+  --bg-top-gradient: linear-gradient(180deg, #D7E3FF 0%, #F7F9FF 180px, #FFFFFF 340px);
+  --bg-sidebar: #FFFFFF;
   --bg-card: #FFFFFF;
-  --bg-elevated: #F4F4F5;
+  --bg-elevated: #F7F9FF;
+  --bg-chip: #F3F2F1;
   --bg-input: #FFFFFF;
-  --bg-sunken: #F4F4F5;
+  --bg-sunken: #F3F2F1;
 
-  --primary: #1E40AF;
-  --primary-hover: #1E3A8A;
+  --primary: #004FCB;
+  --primary-hover: #003A9B;
   --on-primary: #FFFFFF;
-  --primary-tint: #DBE4FF;
-  --primary-soft: rgba(30, 64, 175, 0.16);
-  --accent-highlight: #1E3A8A;
+  --primary-tint: #E8EFFD;
+  --primary-soft: rgba(0, 79, 203, 0.16);
+  --accent-highlight: #004FCB;
+  --selected-border: #2557A7;
 
-  --text-primary: #18181B;
-  --text-secondary: #52525B;
-  --text-muted: #52525B;
+  --text-primary: #2D2D2D;
+  --text-secondary: #595959;
+  --text-muted: #595959;
 
-  --border: #E4E4E7;
-  --border-inner: #F4F4F5;
-  --border-strong: #D4D4D8;
+  --border: #E4E2E0;
+  --border-inner: #ECEAE8;
+  --border-strong: #D0CECC;
 
   --success: #15803D;
   --success-tint: transparent;
@@ -81,17 +84,18 @@
   --border-strong: var(--border-strong);
 
   /* --- Layout --- */
-  --sidebar-width: 248px;
-  --sidebar-collapsed: 72px;
-  --topbar-height: 60px;
+  --sidebar-width: 220px;
+  --sidebar-collapsed: 68px;
+  --topbar-height: 56px;
 
   /* --- Radii --- */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius: 8px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-chip: 8px;
+  --radius: 12px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+  --radius-xl: 20px;
   --radius-full: 9999px;
 
   /* --- Spacing scale --- */
@@ -146,11 +150,13 @@
 }
 
 .dark {
-  /* Neutral Zinc Dark Theme + Lighter Blue Accent */
+  /* Neutral Zinc Dark Theme */
   --bg-main: #09090B;
-  --bg-sidebar: #18181B;
+  --bg-top-gradient: none;
+  --bg-sidebar: #111113;
   --bg-card: #18181B;
   --bg-elevated: #27272A;
+  --bg-chip: #27272A;
   --bg-input: #09090B;
   --bg-sunken: #09090B;
 
@@ -160,6 +166,7 @@
   --primary-tint: rgba(96, 165, 250, 0.16);
   --primary-soft: rgba(96, 165, 250, 0.24);
   --accent-highlight: #93C5FD;
+  --selected-border: #60A5FA;
 
   --text-primary: #FAFAFA;
   --text-secondary: #A1A1AA;
@@ -223,7 +230,7 @@ html, body, #root {
 
 body {
   margin: 0;
-  font-family: 'Inter', 'Noto Sans Tamil', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: 'Noto Sans', 'Noto Sans Tamil', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   background-color: var(--bg-main);
   color: var(--text-primary);
   font-size: var(--fs-md);
@@ -236,7 +243,7 @@ body {
 
 h1, h2, h3, h4, h5 {
   margin: 0;
-  font-family: 'Inter', 'Noto Sans Tamil', sans-serif;
+  font-family: 'Noto Sans', 'Noto Sans Tamil', sans-serif;
   letter-spacing: var(--tracking-tight);
   color: var(--text-primary);
   font-weight: 600;
@@ -254,7 +261,7 @@ a:hover { text-decoration: underline; }
 
 /* Tamil typography */
 .tamil-text {
-  font-family: 'Noto Sans Tamil', 'Inter', sans-serif;
+  font-family: 'Noto Sans Tamil', 'Noto Sans', sans-serif;
   line-height: var(--lh-relaxed);
   letter-spacing: 0;
 }
@@ -301,11 +308,9 @@ a:hover { text-decoration: underline; }
 /* --- Sidebar --- */
 .sidebar {
   width: var(--sidebar-width);
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  background: var(--bg-sidebar);
   color: var(--text-primary);
-  border-right: var(--glass-border);
+  border-right: 1px solid var(--border);
   position: fixed;
   top: 0;
   left: 0;
@@ -314,7 +319,60 @@ a:hover { text-decoration: underline; }
   display: flex;
   flex-direction: column;
   transform: translateZ(0);
-  transition: transform var(--dur) var(--ease);
+  transition: width var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.sidebar.collapsed {
+  width: var(--sidebar-collapsed);
+}
+
+.sidebar.collapsed .brand-text,
+.sidebar.collapsed .nav-group-label,
+.sidebar.collapsed .nav-item-left span,
+.sidebar.collapsed .nav-badge,
+.sidebar.collapsed .sidebar-user-info,
+.sidebar.collapsed .sidebar-footer-label {
+  display: none;
+}
+
+.sidebar.collapsed .sidebar-brand {
+  justify-content: center;
+  padding: 0 var(--space-2);
+}
+
+.sidebar.collapsed .nav-item {
+  justify-content: center;
+  padding: 10px;
+}
+
+.sidebar.collapsed .sidebar-footer {
+  padding: var(--space-2);
+  align-items: center;
+}
+
+.sidebar-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-left: auto;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.sidebar-collapse-btn:hover {
+  background: var(--bg-chip);
+  color: var(--text-primary);
+}
+
+.sidebar.collapsed .sidebar-collapse-btn {
+  margin-left: 0;
 }
 
 .sidebar-brand {
@@ -478,23 +536,30 @@ a:hover { text-decoration: underline; }
   flex-direction: column;
   min-width: 0;
   min-height: 100vh;
+  background-color: var(--bg-main);
+  background-image: var(--bg-top-gradient);
+  background-repeat: no-repeat;
+  transition: margin-left var(--dur) var(--ease);
+}
+
+.main-area.sidebar-collapsed {
+  margin-left: var(--sidebar-collapsed);
 }
 
 .topbar {
-  height: var(--topbar-height);
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-  border-bottom: var(--glass-border);
-  padding: 0 var(--space-6);
+  height: 56px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  margin: var(--space-3) var(--space-6) 0;
+  padding: 0 10px 0 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
   position: sticky;
-  top: 0;
+  top: var(--space-3);
   z-index: 30;
-  transform: translateZ(0);
 }
 
 .topbar-left {
@@ -506,20 +571,65 @@ a:hover { text-decoration: underline; }
   overflow: hidden;
 }
 
-.topbar-left > .stack {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-}
-
 .topbar-title {
   font-weight: 600;
-  font-size: var(--fs-xl);
+  font-size: 16px;
+  line-height: 1.25;
   color: var(--text-primary);
-  letter-spacing: var(--tracking-tight);
+  letter-spacing: -0.015em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+.topbar-utility-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.topbar-control {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+}
+
+.topbar-lang {
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.topbar-divider {
+  width: 1px;
+  height: 24px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.topbar-profile {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-full);
+  background: transparent;
+  border: 1px solid transparent;
+  transition: box-shadow var(--dur) var(--ease), border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.topbar-profile:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px var(--primary-soft);
 }
 
 .breadcrumb {
@@ -538,7 +648,7 @@ a:hover { text-decoration: underline; }
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
   flex-shrink: 0;
 }
 
@@ -679,7 +789,7 @@ a:hover { text-decoration: underline; }
 .page-header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
+  align-items: center;
   flex-wrap: wrap;
   gap: var(--space-3);
 }
@@ -713,9 +823,9 @@ a:hover { text-decoration: underline; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 14px;
+  gap: 8px;
+  height: 44px;
+  padding: 0 16px;
   border-radius: var(--radius);
   font-family: inherit;
   font-size: var(--fs-base);
@@ -1980,4 +2090,154 @@ html, body {
     animation-iteration-count: 1 !important;
   }
   .skeleton { animation: none; }
+}
+
+/* ---------------------------------------------------------------------------
+   23. STEP 2-4 REDESIGN: CHIPS, MASTER-DETAIL LOANS, MOBILE BOTTOM NAV
+--------------------------------------------------------------------------- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-chip);
+  background: var(--bg-chip);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.chip-primary {
+  background: var(--primary-tint);
+  color: var(--accent-highlight);
+  font-weight: 600;
+}
+
+/* Master-Detail Split Layout (Loans & similar views) */
+.split-layout {
+  display: grid;
+  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.split-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.split-detail {
+  position: sticky;
+  top: var(--space-4);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.loan-card {
+  width: 100%;
+  text-align: left;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+
+.loan-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.loan-card.selected {
+  border-color: var(--selected-border);
+  box-shadow: 0 0 0 1px var(--selected-border);
+  background: var(--bg-card);
+}
+
+.mobile-detail-back {
+  display: none;
+}
+
+/* Mobile Bottom Nav */
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 1024px) {
+  .main-area.sidebar-collapsed {
+    margin-left: 0;
+  }
+  .split-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .workspace {
+    padding: var(--space-3);
+    padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+  .topbar {
+    height: 52px;
+    margin: var(--space-2) var(--space-3) 0;
+    padding: 0 8px 0 12px;
+    gap: var(--space-2);
+    top: var(--space-2);
+  }
+  .topbar-title {
+    font-size: 16px;
+  }
+  .topbar-right {
+    gap: 6px;
+  }
+  .topbar-utility-group {
+    gap: 6px;
+  }
+  .topbar-control {
+    width: 34px;
+    height: 34px;
+  }
+  .topbar-lang {
+    height: 34px;
+  }
+  .topbar-profile {
+    height: 36px;
+    padding: 2px;
+    border: none;
+    background: transparent;
+  }
+  .split-detail-pane-desktop-hidden {
+    display: none;
+  }
+  .split-detail-mobile-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: var(--bg-main);
+    border: none;
+    border-radius: 0;
+    max-height: 100vh;
+    padding: var(--space-4);
+    padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+  }
+  .mobile-detail-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: var(--space-3);
+  }
 }

@@ -136,11 +136,6 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
           <h1 className="page-title tamil-text">
             {lang === 'ta' ? 'இருமொழி வாடிக்கையாளர் தொடர்பு மையம்' : 'Bilingual Communication Hub & Promise Tracker'}
           </h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'தமிழ் & ஆங்கிலத்தில் உடனடி WhatsApp/SMS நினைவூட்டல்கள், அழைப்புப் பதிவு மற்றும் பணம் செலுத்தும் வாக்குறுதி கண்காணிப்பு.'
-              : 'Generate instant English / Tamil WhatsApp & SMS reminders, log call outcomes, and track Promise-to-Pay commitments.'}
-          </p>
         </div>
         <div className="page-actions">
           <span className="pill-meta pill-meta-warning">{pendingCount} {lang === 'ta' ? 'நிலுவை வாக்குறுதிகள்' : 'pending promises'}</span>

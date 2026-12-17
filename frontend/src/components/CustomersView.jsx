@@ -75,11 +75,6 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
       <div className="col-12 page-header">
         <div>
           <h1 className="page-title tamil-text">{t.nav.customers}</h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'வாடிக்கையாளர் சுயவிவரம், KYC நிலை மற்றும் நம்பகத்தன்மை மதிப்பெண்.'
-              : 'Borrower directory, KYC verification, trust scores & 360° ledger.'}
-          </p>
         </div>
         {can('customers', 'create') && (
           <div className="page-actions">
