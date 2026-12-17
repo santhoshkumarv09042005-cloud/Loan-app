@@ -30,25 +30,48 @@ router.get('/organizations', authenticateToken, async (req, res) => {
     if (!isSuperAdmin(req.auth)) {
       return res.status(403).json({ error: 'Only Platform Super Admin can list all organizations' });
     }
-    const { rows } = await query(`
-      SELECT o.*,
-        (SELECT COUNT(*)::int FROM branches b WHERE b.organization_id = o.id) AS branches_count,
-        (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS staff_count,
-        (SELECT COUNT(*)::int FROM customers c WHERE c.organization_id = o.id) AS customers_count,
-        (SELECT COUNT(*)::int FROM loans l WHERE l.organization_id = o.id AND l.status != 'closed') AS active_loans_count,
-        (SELECT COUNT(*)::int FROM branches b WHERE b.organization_id = o.id) AS branch_count,
-        (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS user_count
-      FROM organizations o
-      ORDER BY o.id ASC
-    `);
-    const ownersRes = await query(`
-      SELECT DISTINCT ON (organization_id) organization_id, id, name, email, is_active
-      FROM users
-      WHERE role = 'business_owner'
-      ORDER BY organization_id, id ASC
-    `);
-    const ownerByOrg = new Map(ownersRes.rows.map((o) => [o.organization_id, o]));
-    const enriched = rows.map((org) => {
+    const [orgsRes, ownersRes, recentLogsRes] = await Promise.all([
+      query(`
+        SELECT o.*,
+          (SELECT COUNT(*)::int FROM branches b WHERE b.organization_id = o.id) AS branches_count,
+          (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id AND u.role NOT IN ('platform_super_admin', 'super_admin')) AS staff_count,
+          (SELECT COUNT(*)::int FROM customers c WHERE c.organization_id = o.id) AS customers_count,
+          (SELECT COUNT(*)::int FROM loans l WHERE l.organization_id = o.id AND l.status IN ('active', 'disbursed', 'overdue')) AS active_loans_count,
+          (SELECT COUNT(*)::int FROM branches b WHERE b.organization_id = o.id) AS branch_count,
+          (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id AND u.role NOT IN ('platform_super_admin', 'super_admin')) AS user_count
+        FROM organizations o
+        ORDER BY o.id ASC
+      `),
+      query(`
+        SELECT u.organization_id, u.id, u.name, u.email, u.is_active, u.role, r.slug AS role_slug
+        FROM users u
+        LEFT JOIN user_roles ur ON ur.user_id = u.id AND ur.organization_id = u.organization_id
+        LEFT JOIN roles r ON r.id = ur.role_id AND r.organization_id = u.organization_id
+        WHERE u.role NOT IN ('platform_super_admin', 'super_admin')
+          AND (r.slug = 'business_owner' OR u.role IN ('business_owner', 'admin'))
+        ORDER BY u.organization_id ASC,
+          CASE WHEN u.role = 'business_owner' THEN 0 ELSE 1 END,
+          u.id ASC
+      `),
+      query(`
+        SELECT al.id, al.organization_id, al.action, al.resource_type, al.resource_id, al.reason, al.created_at,
+               o.name AS organization_name, u.name AS actor_name, u.email AS actor_email
+        FROM audit_logs al
+        LEFT JOIN organizations o ON o.id = al.organization_id
+        LEFT JOIN users u ON u.id = al.actor_user_id
+        ORDER BY al.created_at DESC, al.id DESC
+        LIMIT 5
+      `),
+    ]);
+
+    const ownerByOrg = new Map();
+    for (const o of ownersRes.rows) {
+      if (!ownerByOrg.has(o.organization_id)) {
+        ownerByOrg.set(o.organization_id, o);
+      }
+    }
+
+    const enriched = orgsRes.rows.map((org) => {
       const owner = ownerByOrg.get(org.id) || null;
       return {
         ...org,
@@ -58,7 +81,34 @@ router.get('/organizations', authenticateToken, async (req, res) => {
         owner_email: owner?.email || null,
       };
     });
-    res.json({ organizations: enriched });
+
+    const totals = enriched.reduce(
+      (acc, org) => {
+        acc.organizations_count += 1;
+        if (org.status === 'suspended') acc.suspended_orgs_count += 1;
+        else acc.active_orgs_count += 1;
+        acc.branches_count += Number(org.branches_count || 0);
+        acc.staff_count += Number(org.staff_count || 0);
+        acc.customers_count += Number(org.customers_count || 0);
+        acc.active_loans_count += Number(org.active_loans_count || 0);
+        return acc;
+      },
+      {
+        organizations_count: 0,
+        active_orgs_count: 0,
+        suspended_orgs_count: 0,
+        branches_count: 0,
+        staff_count: 0,
+        customers_count: 0,
+        active_loans_count: 0,
+      }
+    );
+
+    res.json({
+      organizations: enriched,
+      totals,
+      recent_activity: recentLogsRes.rows,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

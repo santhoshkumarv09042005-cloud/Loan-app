@@ -414,11 +414,12 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
               </span>
             </div>
           </div>
-          <div className="row row-gap-4 text-sm">
+          <div className="row row-gap-3 row-wrap text-sm" style={{ gap: '12px 16px' }}>
             <div>
               <span className="muted">{lang === 'ta' ? 'வரம்பு:' : 'Scope:'} </span>
               <strong style={{ textTransform: 'uppercase' }}>{recordScope}</strong>
             </div>
+            <span className="muted" aria-hidden="true">•</span>
             <div>
               <span className="muted">{lang === 'ta' ? 'ஒப்புதல்:' : 'Approval Limit:'} </span>
               <strong className="tabular">{formatINR(approvalLimit)}</strong>

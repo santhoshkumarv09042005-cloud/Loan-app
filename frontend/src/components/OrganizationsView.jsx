@@ -14,6 +14,7 @@ import {
   GitBranch,
   FileSpreadsheet,
   ArrowRightCircle,
+  Search,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -47,12 +48,15 @@ const ALL_MODULES = [
   { id: 'settings', en: 'Settings', ta: 'அமைப்புகள்' },
 ];
 
-export default function OrganizationsView({ lang = 'en', showSummary = false, onEnterWorkspace }) {
+export default function OrganizationsView({ lang = 'en', showSummary = false, onEnterWorkspace, openCreateTrigger = 0 }) {
   const { user, refreshWorkspace, enterManagedOrg } = useWorkspace();
   const [orgs, setOrgs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [modeFilter, setModeFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
 
   // Create Organization Wizard
   const [showCreateOrg, setShowCreateOrg] = useState(false);
@@ -113,6 +117,24 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
   useEffect(() => {
     loadOrganizations();
   }, []);
+
+  useEffect(() => {
+    if (openCreateTrigger > 0) {
+      setShowCreateOrg(true);
+    }
+  }, [openCreateTrigger]);
+
+  const filteredOrgs = orgs.filter((org) => {
+    if (modeFilter !== 'all' && org.operating_mode !== modeFilter) return false;
+    const statusVal = org.status === 'suspended' ? 'suspended' : 'active';
+    if (statusFilter !== 'all' && statusVal !== statusFilter) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      const hay = `${org.name || ''} ${org.slug || ''} ${org.owner_name || ''} ${org.owner_email || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
 
   async function openOrgDetail(orgId) {
     setDetailLoading(true);
@@ -320,17 +342,54 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
 
       {/* Organizations Directory */}
       <div className="card card-flush">
-        <div className="table-toolbar">
+        <div className="table-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div className="row row-gap-2">
             <Building2 size={18} style={{ color: 'var(--primary)' }} />
             <strong className="text-md tamil-text">
-              {lang === 'ta' ? 'தள நிறுவனங்கள்' : 'Platform Organizations'} ({orgs.length})
+              {lang === 'ta' ? 'தள நிறுவனங்கள்' : 'Platform Organizations'} ({filteredOrgs.length})
             </strong>
           </div>
-          <button type="button" className="btn btn-primary" onClick={() => setShowCreateOrg(true)}>
-            <Plus size={15} />
-            {lang === 'ta' ? 'புதிய நிறுவனம் உருவாக்கு' : 'Create Organization & Business Admin'}
-          </button>
+          <div className="row row-gap-2 row-wrap" style={{ marginLeft: 'auto' }}>
+            <div style={{ position: 'relative', minWidth: 200 }}>
+              <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+              <input
+                type="text"
+                className="input"
+                style={{ paddingLeft: 30, height: 36, fontSize: 13 }}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={lang === 'ta' ? 'நிறுவனம் / உரிமையாளர் தேடு...' : 'Search org or owner...'}
+              />
+            </div>
+            <select
+              className="select"
+              style={{ height: 36, fontSize: 13, width: 'auto', minWidth: 120 }}
+              value={modeFilter}
+              onChange={(e) => setModeFilter(e.target.value)}
+              aria-label="Filter by mode"
+            >
+              <option value="all">{lang === 'ta' ? 'அனைத்து முறை' : 'All Modes'}</option>
+              <option value="solo">Solo</option>
+              <option value="small">Small</option>
+              <option value="medium">Medium</option>
+              <option value="enterprise">Enterprise</option>
+            </select>
+            <select
+              className="select"
+              style={{ height: 36, fontSize: 13, width: 'auto', minWidth: 120 }}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+            >
+              <option value="all">{lang === 'ta' ? 'அனைத்து நிலை' : 'All Status'}</option>
+              <option value="active">{lang === 'ta' ? 'செயலில்' : 'Active'}</option>
+              <option value="suspended">{lang === 'ta' ? 'நிறுத்தப்பட்டது' : 'Suspended'}</option>
+            </select>
+            <button type="button" className="btn btn-primary" onClick={() => setShowCreateOrg(true)}>
+              <Plus size={15} />
+              {lang === 'ta' ? 'புதிய நிறுவனம் உருவாக்கு' : 'Create Organization & Business Admin'}
+            </button>
+          </div>
         </div>
 
         <div className="table-wrap">
@@ -342,7 +401,7 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
                 </div>
               ))}
             </div>
-          ) : orgs.length === 0 ? (
+          ) : filteredOrgs.length === 0 ? (
             <EmptyState icon={Building2} title={lang === 'ta' ? 'நிறுவனங்கள் இல்லை' : 'No organizations found'} />
           ) : (
             <table className="table">
@@ -357,7 +416,7 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
                 </tr>
               </thead>
               <tbody>
-                {orgs.map((org) => {
+                {filteredOrgs.map((org) => {
                   const isSuspended = org.status === 'suspended';
                   return (
                     <tr key={org.id} style={{ cursor: 'pointer' }} onClick={() => openOrgDetail(org.id)}>

@@ -38,6 +38,8 @@ import CalculatorView from './components/CalculatorView';
 import ReportsView from './components/ReportsView';
 import WorkspaceSettingsView from './components/WorkspaceSettingsView';
 import OrganizationsView from './components/OrganizationsView';
+import PlatformDashboardView from './components/PlatformDashboardView';
+import PlatformSystemSettingsView from './components/PlatformSystemSettingsView';
 import AuditLogsView from './components/AuditLogsView';
 import CreateLoanModal from './components/CreateLoanModal';
 import RecordPaymentModal from './components/RecordPaymentModal';
@@ -128,6 +130,7 @@ export default function App() {
   const [showAddCustomer, setShowAddCustomer] = useState(false);
   const [paymentModalLoanId, setPaymentModalLoanId] = useState(null);
   const [showRecordPayment, setShowRecordPayment] = useState(false);
+  const [openCreateOrgTick, setOpenCreateOrgTick] = useState(0);
 
   const [commLoanId, setCommLoanId] = useState(null);
   const [commTone, setCommTone] = useState('polite');
@@ -174,7 +177,7 @@ export default function App() {
       return [
         {
           id: 'platform_dashboard',
-          label: lang === 'ta' ? 'தள முகப்பு' : 'Platform Dashboard',
+          label: lang === 'ta' ? 'டாஷ்போர்டு' : 'Dashboard',
           icon: LayoutDashboard,
           badge: null,
         },
@@ -214,7 +217,7 @@ export default function App() {
   // Set role-specific default landing view when user logs in / switches workspace
   useEffect(() => {
     if (!user) return;
-    setActiveTab(navRole === 'super_admin' ? 'organizations' : 'dashboard');
+    setActiveTab(navRole === 'super_admin' ? 'platform_dashboard' : 'dashboard');
   }, [user?.id, navRole, activeManagedOrg?.id]);
 
   const groupedNav = useMemo(() => {
@@ -230,7 +233,7 @@ export default function App() {
   // Route Guard: if activeTab is not permitted for the role, redirect to default landing tab
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((n) => n.id === activeTab)) {
-      setActiveTab(navRole === 'super_admin' ? 'organizations' : navItems[0].id);
+      setActiveTab(navRole === 'super_admin' ? 'platform_dashboard' : navItems[0].id);
     }
   }, [navItems, activeTab, navRole]);
 
@@ -763,10 +766,21 @@ export default function App() {
             </RequirePermission>
           )}
           {activeTab === 'platform_dashboard' && effectiveRole === 'super_admin' && !isManagingTenant && (
-            <OrganizationsView lang={lang} showSummary onEnterWorkspace={() => setActiveTab('dashboard')} />
+            <PlatformDashboardView
+              lang={lang}
+              onNavigateOrganizations={() => setActiveTab('organizations')}
+              onOpenCreateOrganization={() => {
+                setOpenCreateOrgTick((n) => n + 1);
+                setActiveTab('organizations');
+              }}
+            />
           )}
           {activeTab === 'organizations' && effectiveRole === 'super_admin' && !isManagingTenant && (
-            <OrganizationsView lang={lang} onEnterWorkspace={() => setActiveTab('dashboard')} />
+            <OrganizationsView
+              lang={lang}
+              openCreateTrigger={openCreateOrgTick}
+              onEnterWorkspace={() => setActiveTab('dashboard')}
+            />
           )}
           {activeTab === 'branches' && (
             <RequirePermission module="dashboard" action="view" checkModule={false} lang={lang}>
@@ -779,9 +793,13 @@ export default function App() {
             </RequirePermission>
           )}
           {activeTab === 'settings' && (
-            <RequirePermission module="settings" action="view" checkModule={effectiveRole !== 'super_admin'} lang={lang}>
-              <WorkspaceSettingsView lang={lang} section="settings" />
-            </RequirePermission>
+            effectiveRole === 'super_admin' && !isManagingTenant ? (
+              <PlatformSystemSettingsView lang={lang} dbEngine={dbEngine} />
+            ) : (
+              <RequirePermission module="settings" action="view" lang={lang}>
+                <WorkspaceSettingsView lang={lang} section="settings" />
+              </RequirePermission>
+            )
           )}
         </main>
       </div>
