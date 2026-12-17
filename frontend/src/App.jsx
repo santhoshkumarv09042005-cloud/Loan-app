@@ -434,13 +434,9 @@ export default function App() {
                 className="profile-chip topbar-profile"
                 onClick={() => setProfileOpen((o) => !o)}
                 aria-label="Account menu"
+                title={user.name}
               >
                 <Avatar name={user.name} />
-                <div className="topbar-profile-meta hide-mobile">
-                  <span className="profile-chip-name truncate">{user.name}</span>
-                  <span className="topbar-profile-role">{user.role}</span>
-                </div>
-                <ChevronDown size={14} className="hide-mobile" style={{ color: 'var(--text-muted)' }} />
               </button>
               {profileOpen && (
                 <div className="dropdown-menu" style={{ minWidth: 240 }}>

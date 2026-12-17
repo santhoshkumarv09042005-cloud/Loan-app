@@ -615,37 +615,21 @@ a:hover { text-decoration: underline; }
 }
 
 .topbar-profile {
-  height: 40px;
-  padding: 4px 10px 4px 5px;
-  gap: 9px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: var(--radius-full);
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  background: transparent;
+  border: 1px solid transparent;
+  transition: box-shadow var(--dur) var(--ease), border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
 
 .topbar-profile:hover {
-  background: var(--bg-elevated);
   border-color: var(--border-strong);
-}
-
-.topbar-profile-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-  max-width: 132px;
-  line-height: 1.2;
-}
-
-.topbar-profile-role {
-  font-size: 11px;
-  color: var(--text-muted);
-  text-transform: capitalize;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
+  box-shadow: 0 0 0 3px var(--primary-soft);
 }
 
 .breadcrumb {
