@@ -99,6 +99,7 @@ export default function App() {
     forbidden,
     error: workspaceError,
     can,
+    isReadOnlyMode,
     activeManagedOrg,
     supportNotice,
     clearSupportNotice,
@@ -257,7 +258,7 @@ export default function App() {
 
   const fabActions = useMemo(() => {
     const operationalTabs = new Set(['dashboard', 'customers', 'loans', 'payments']);
-    if (!user || navRole === 'super_admin' || navRole === 'auditor' || !operationalTabs.has(activeTab)) {
+    if (!user || isReadOnlyMode || navRole === 'super_admin' || navRole === 'auditor' || !operationalTabs.has(activeTab)) {
       return [];
     }
     const allowCustomer = ['business_owner', 'branch_manager', 'loan_officer'].includes(navRole) && can('customers', 'create');
@@ -299,7 +300,7 @@ export default function App() {
       });
     }
     return actions;
-  }, [user, navRole, activeTab, can, t.actions]);
+  }, [user, isReadOnlyMode, navRole, activeTab, can, t.actions]);
 
   useEffect(() => {
     setFabOpen(false);

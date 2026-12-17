@@ -7,7 +7,7 @@ import { Skeleton, EmptyState, ProgressBar, Money } from './ui';
 import ReasonModal from './ReasonModal';
 
 export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
-  const { can, user } = useWorkspace();
+  const { can, user, isReadOnlyMode } = useWorkspace();
   const t = translations[lang];
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
@@ -31,7 +31,7 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   const roleSlug = user?.role || '';
   const isAgentOnly = roleSlug === 'collection_agent';
   const canEditCustomer = can('customers', 'edit') && roleSlug !== 'auditor';
-  const canProvisionPortal = ['super_admin', 'platform_super_admin', 'business_owner', 'branch_manager', 'loan_officer'].includes(roleSlug);
+  const canProvisionPortal = !isReadOnlyMode && ['super_admin', 'platform_super_admin', 'business_owner', 'branch_manager', 'loan_officer'].includes(roleSlug);
   const canDeleteCustomer =
     can('customers', 'delete') &&
     ['super_admin', 'platform_super_admin', 'business_owner'].includes(roleSlug);

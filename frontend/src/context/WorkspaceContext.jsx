@@ -5,6 +5,20 @@ import { translations } from '../i18n/translations';
 
 const WorkspaceContext = createContext(null);
 
+const READ_ONLY_ALLOWED_ACTIONS = new Set(['view', 'export']);
+
+export function canPerformWrite(user, activeManagedOrg) {
+  if (!user) return false;
+  const isSuper = user.is_super_admin || ['platform_super_admin', 'super_admin'].includes(user.role);
+  if (isSuper && activeManagedOrg?.id && activeManagedOrg?.scope === 'read_only') {
+    return false;
+  }
+  if (user.role === 'auditor') {
+    return false;
+  }
+  return true;
+}
+
 export function WorkspaceProvider({ children }) {
   const [workspace, setWorkspace] = useState(null);
   const [activeManagedOrg, setActiveManagedOrgState] = useState(() => getActiveManagedOrg());
@@ -122,12 +136,20 @@ export function WorkspaceProvider({ children }) {
     [workspace?.organization?.enabled_modules]
   );
 
+  const isReadOnlyMode = useMemo(
+    () => Boolean(workspace?.user) && !canPerformWrite(workspace.user, activeManagedOrg),
+    [workspace?.user, activeManagedOrg]
+  );
+
   const can = useCallback(
     (module, action) => {
       if (!workspace) return false;
+      if (isReadOnlyMode && !READ_ONLY_ALLOWED_ACTIONS.has(action)) {
+        return false;
+      }
       return permissionSet.has(`${module}:${action}`);
     },
-    [workspace, permissionSet]
+    [workspace, permissionSet, isReadOnlyMode]
   );
 
   const isModuleEnabled = useCallback(
@@ -154,6 +176,8 @@ export function WorkspaceProvider({ children }) {
       forbidden,
       can,
       isModuleEnabled,
+      isReadOnlyMode,
+      canMutate: !isReadOnlyMode,
       activeManagedOrg,
       supportNotice,
       clearSupportNotice: () => setSupportNotice(''),
@@ -162,7 +186,7 @@ export function WorkspaceProvider({ children }) {
       refreshWorkspace,
       clearWorkspace,
     }),
-    [workspace, loading, error, forbidden, supportNotice, activeManagedOrg, can, isModuleEnabled, enterManagedOrg, exitManagedOrg, refreshWorkspace, clearWorkspace]
+    [workspace, loading, error, forbidden, isReadOnlyMode, supportNotice, activeManagedOrg, can, isModuleEnabled, enterManagedOrg, exitManagedOrg, refreshWorkspace, clearWorkspace]
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

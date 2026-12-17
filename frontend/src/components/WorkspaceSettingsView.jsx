@@ -50,8 +50,9 @@ const ALL_MODULES = [
 ];
 
 export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) {
-  const { user, organization, operatingMode, enabledModules, recordScope, approvalLimit, can, refreshWorkspace } =
+  const { user, organization, operatingMode, enabledModules, recordScope, approvalLimit, can, isReadOnlyMode, refreshWorkspace } =
     useWorkspace();
+  const canWrite = !isReadOnlyMode;
 
   const isSuperAdminUser =
     Boolean(user?.is_super_admin) || ['super_admin', 'platform_super_admin'].includes(user?.role);
@@ -563,26 +564,28 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
             <div className="grid-12" style={{ gap: 12 }}>
               <div className="col-6 form-group">
                 <label className="form-label">{lang === 'ta' ? 'நிறுவனத்தின் பெயர் *' : 'Company Display Name *'}</label>
-                <input className="input" required value={orgName} onChange={(e) => setOrgName(e.target.value)} />
+                <input className="input" required disabled={!canWrite} value={orgName} onChange={(e) => setOrgName(e.target.value)} />
               </div>
               <div className="col-6 form-group">
                 <label className="form-label">{lang === 'ta' ? 'தொடர்பு தொலைபேசி' : 'Contact Phone'}</label>
-                <input className="input" value={orgPhone} onChange={(e) => setOrgPhone(e.target.value)} placeholder="+91 98400 00000" />
+                <input className="input" disabled={!canWrite} value={orgPhone} onChange={(e) => setOrgPhone(e.target.value)} placeholder="+91 98400 00000" />
               </div>
               <div className="col-8 form-group">
                 <label className="form-label">{lang === 'ta' ? 'முகவரி' : 'Registered Address'}</label>
-                <input className="input" value={orgAddress} onChange={(e) => setOrgAddress(e.target.value)} placeholder="Anna Salai, Chennai" />
+                <input className="input" disabled={!canWrite} value={orgAddress} onChange={(e) => setOrgAddress(e.target.value)} placeholder="Anna Salai, Chennai" />
               </div>
               <div className="col-4 form-group">
                 <label className="form-label">{lang === 'ta' ? 'கடன் / ரசீது முன்னொட்டு' : 'Loan / Receipt Prefix'}</label>
-                <input className="input" value={loanPrefix} onChange={(e) => setLoanPrefix(e.target.value)} placeholder="KAV-LN" />
+                <input className="input" disabled={!canWrite} value={loanPrefix} onChange={(e) => setLoanPrefix(e.target.value)} placeholder="KAV-LN" />
               </div>
             </div>
-            <div className="row row-end">
-              <button type="submit" className="btn btn-primary" disabled={savingProfile}>
-                {savingProfile ? (lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...') : (lang === 'ta' ? 'விவரத்தை சேமி' : 'Save Profile')}
-              </button>
-            </div>
+            {canWrite && (
+              <div className="row row-end">
+                <button type="submit" className="btn btn-primary" disabled={savingProfile}>
+                  {savingProfile ? (lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...') : (lang === 'ta' ? 'விவரத்தை சேமி' : 'Save Profile')}
+                </button>
+              </div>
+            )}
           </form>
         </div>
       )}
@@ -610,7 +613,7 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
                   <th>{lang === 'ta' ? 'பங்கு' : 'Role'}</th>
                   <th>{lang === 'ta' ? 'பதிவு வரம்பு' : 'Record Scope'}</th>
                   <th>{lang === 'ta' ? 'ஒப்புதல் வரம்பு (₹)' : 'Approval Limit (₹)'}</th>
-                  <th>{lang === 'ta' ? 'செயல்' : 'Action'}</th>
+                  {canWrite && <th>{lang === 'ta' ? 'செயல்' : 'Action'}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -621,24 +624,30 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
                       <span className="pill-meta" style={{ textTransform: 'uppercase' }}>{r.record_scope}</span>
                     </td>
                     <td style={{ maxWidth: 200 }}>
-                      <input
-                        type="number"
-                        min={0}
-                        className="input"
-                        value={limitDrafts[r.id] ?? String(r.approval_limit ?? 0)}
-                        onChange={(e) => setLimitDrafts({ ...limitDrafts, [r.id]: e.target.value })}
-                      />
+                      {canWrite ? (
+                        <input
+                          type="number"
+                          min={0}
+                          className="input"
+                          value={limitDrafts[r.id] ?? String(r.approval_limit ?? 0)}
+                          onChange={(e) => setLimitDrafts({ ...limitDrafts, [r.id]: e.target.value })}
+                        />
+                      ) : (
+                        <strong className="tabular">{formatINR(r.approval_limit ?? 0)}</strong>
+                      )}
                     </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-secondary"
-                        disabled={savingRoleId === r.id}
-                        onClick={() => handleSaveRoleLimit(r)}
-                      >
-                        {savingRoleId === r.id ? '...' : (lang === 'ta' ? 'சேமி' : 'Update')}
-                      </button>
-                    </td>
+                    {canWrite && (
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          disabled={savingRoleId === r.id}
+                          onClick={() => handleSaveRoleLimit(r)}
+                        >
+                          {savingRoleId === r.id ? '...' : (lang === 'ta' ? 'சேமி' : 'Update')}
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -828,7 +837,7 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
                       <th>{lang === 'ta' ? 'பங்கு' : 'Role'}</th>
                       <th>{lang === 'ta' ? 'கிளை' : 'Branch'}</th>
                       <th>{lang === 'ta' ? 'நிலை' : 'Status'}</th>
-                      {isOwnerOrSuper && <th>{lang === 'ta' ? 'செயல்கள்' : 'Actions'}</th>}
+                      {isOwnerOrSuper && canWrite && <th>{lang === 'ta' ? 'செயல்கள்' : 'Actions'}</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -852,7 +861,7 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
                               {active ? (lang === 'ta' ? 'செயலில்' : 'Active') : (lang === 'ta' ? 'முடக்கப்பட்டது' : 'Deactivated')}
                             </span>
                           </td>
-                          {isOwnerOrSuper && (
+                          {isOwnerOrSuper && canWrite && (
                             <td>
                               {isSelf ? (
                                 <span className="pill-meta">{lang === 'ta' ? 'நீங்கள்' : 'You'}</span>
