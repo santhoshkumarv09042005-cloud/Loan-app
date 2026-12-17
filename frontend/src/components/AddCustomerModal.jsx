@@ -12,10 +12,24 @@ const INITIAL_FORM = {
   address: '',
   kyc_type: 'Aadhaar',
   kyc_number: '',
-  kyc_verified: true,
   preferred_language: 'ta',
   notes: '',
 };
+
+function normalizeIndianPhone(raw) {
+  let digits = String(raw || '').trim().replace(/[\s\-()]/g, '');
+  if (digits.startsWith('+91')) digits = digits.slice(3);
+  else if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}
+
+function validateCustomerName(raw) {
+  const trimmed = String(raw || '').trim().replace(/\s+/g, ' ');
+  if (trimmed.length < 3) return null;
+  if (!/^[A-Za-z][A-Za-z\s.]{2,}$/.test(trimmed)) return null;
+  return trimmed;
+}
 
 export default function AddCustomerModal({ lang, onClose, onCreated }) {
   const t = translations[lang];
@@ -26,11 +40,51 @@ export default function AddCustomerModal({ lang, onClose, onCreated }) {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+
+    const validName = validateCustomerName(form.full_name);
+    if (!validName) {
+      setError(
+        lang === 'ta'
+          ? 'முழுப் பெயர் குறைந்தது 3 எழுத்துகள் (ஆங்கில எழுத்துகள் மட்டுமே) இருக்க வேண்டும்.'
+          : 'Full name must be at least 3 characters (letters, spaces, or dots only).'
+      );
+      return;
+    }
+
+    const normalizedPhone = normalizeIndianPhone(form.phone);
+    if (!normalizedPhone) {
+      setError(
+        lang === 'ta'
+          ? '6-9 இல் தொடங்கும் சரியான 10 இலக்க இந்திய மொபைல் எண்ணை உள்ளிடவும்.'
+          : 'Enter a valid 10-digit Indian mobile number starting with 6-9.'
+      );
+      return;
+    }
+
+    let normalizedWhatsapp = '';
+    if (form.whatsapp_number && form.whatsapp_number.trim() !== '') {
+      normalizedWhatsapp = normalizeIndianPhone(form.whatsapp_number);
+      if (!normalizedWhatsapp) {
+        setError(
+          lang === 'ta'
+            ? 'சரியான 10 இலக்க WhatsApp மொபைல் எண்ணை உள்ளிடவும்.'
+            : 'Enter a valid 10-digit Indian WhatsApp number starting with 6-9.'
+        );
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       await apiFetch('/customers', {
         method: 'POST',
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          ...form,
+          full_name: validName,
+          tamil_name: form.tamil_name.trim(),
+          phone: normalizedPhone,
+          whatsapp_number: normalizedWhatsapp || normalizedPhone,
+        }),
       });
       onCreated?.();
       onClose();

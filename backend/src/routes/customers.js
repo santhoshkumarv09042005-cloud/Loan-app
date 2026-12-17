@@ -6,6 +6,32 @@ import { writeAuditLog } from '../utils/audit.js';
 
 const router = express.Router();
 
+function normalizeIndianPhone(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  let digits = String(raw).trim().replace(/[\s\-()]/g, '');
+  if (digits.startsWith('+91')) digits = digits.slice(3);
+  else if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}
+
+function validateCustomerName(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  if (trimmed.length < 3) return null;
+  if (!/^[A-Za-z][A-Za-z\s.]{2,}$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function computeTrustScore(paidCount, overdueCount) {
+  const paid = Number(paidCount || 0);
+  const overdue = Number(overdueCount || 0);
+  const total = paid + overdue;
+  if (total === 0) return null;
+  const score = Math.round(100 - (overdue / total) * 60 - overdue * 10);
+  return Math.max(0, Math.min(100, score));
+}
+
 // Org-scoped duplicate detection (must precede /:id)
 router.get('/check-duplicate', authenticateToken, requirePermission('customers', 'view'), async (req, res) => {
   try {
@@ -70,7 +96,10 @@ router.get('/', authenticateToken, requirePermission('customers', 'view'), async
       SELECT c.*,
         COALESCE(ls.loan_count, 0)::int AS loan_count,
         COALESCE(ls.principal_outstanding, 0)::numeric AS principal_outstanding,
-        COALESCE(ls.interest_outstanding, 0)::numeric AS interest_outstanding
+        COALESCE(ls.interest_outstanding, 0)::numeric AS interest_outstanding,
+        COALESCE(sched.paid_installments, 0)::int AS paid_installments,
+        COALESCE(sched.overdue_installments, 0)::int AS overdue_installments,
+        COALESCE(kv.status, 'pending') AS kyc_status
       FROM customers c
       LEFT JOIN (
         SELECT customer_id,
@@ -81,12 +110,33 @@ router.get('/', authenticateToken, requirePermission('customers', 'view'), async
         WHERE organization_id = $1
         GROUP BY customer_id
       ) ls ON ls.customer_id = c.id
+      LEFT JOIN (
+        SELECT l.customer_id,
+          COALESCE(SUM(CASE WHEN rs.status = 'paid' THEN 1 ELSE 0 END), 0)::int AS paid_installments,
+          COALESCE(SUM(CASE WHEN rs.status = 'overdue' THEN 1 ELSE 0 END), 0)::int AS overdue_installments
+        FROM repayment_schedule rs
+        JOIN loans l ON l.id = rs.loan_id
+        WHERE l.organization_id = $1
+        GROUP BY l.customer_id
+      ) sched ON sched.customer_id = c.id
+      LEFT JOIN (
+        SELECT DISTINCT ON (customer_id) customer_id, status
+        FROM customer_verifications
+        WHERE organization_id = $1 AND check_type = 'kyc_id'
+        ORDER BY customer_id, id DESC
+      ) kv ON kv.customer_id = c.id
       WHERE ${conditions.join(' AND ')}
       ORDER BY c.id DESC
     `;
 
     const { rows } = await query(sql, params);
-    res.json(rows);
+    const enriched = rows.map((row) => ({
+      ...row,
+      kyc_status: row.kyc_status || 'pending',
+      kyc_verified: row.kyc_status === 'verified',
+      trust_score: computeTrustScore(row.paid_installments, row.overdue_installments),
+    }));
+    res.json(enriched);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -111,7 +161,7 @@ async function loadCustomer360(req, res) {
     if (!custRes.rows[0]) return res.status(404).json({ error: 'Customer not found' });
 
     const orgId = req.auth.organizationId;
-    const [loansRes, paymentsRes, commsRes, ptpRes, relRes, colRes, verifRes] = await Promise.all([
+    const [loansRes, paymentsRes, commsRes, ptpRes, relRes, colRes, verifRes, schedStatsRes] = await Promise.all([
       query('SELECT * FROM loans WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC', [id, orgId]),
       query(
         `SELECT p.*, l.loan_number
@@ -149,6 +199,15 @@ async function loadCustomer360(req, res) {
         'SELECT * FROM customer_verifications WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC',
         [id, orgId]
       ),
+      query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN rs.status = 'paid' THEN 1 ELSE 0 END), 0)::int AS paid_installments,
+           COALESCE(SUM(CASE WHEN rs.status = 'overdue' THEN 1 ELSE 0 END), 0)::int AS overdue_installments
+         FROM repayment_schedule rs
+         JOIN loans l ON l.id = rs.loan_id
+         WHERE l.customer_id = $1 AND l.organization_id = $2`,
+        [id, orgId]
+      ),
     ]);
 
     const principalOutstanding = loansRes.rows.reduce(
@@ -160,8 +219,18 @@ async function loadCustomer360(req, res) {
       0
     );
 
+    const kycCheck = verifRes.rows.find((v) => v.check_type === 'kyc_id');
+    const kycStatus = kycCheck ? kycCheck.status : 'pending';
+    const schedRow = schedStatsRes.rows[0] || {};
+    const customerRecord = {
+      ...custRes.rows[0],
+      kyc_status: kycStatus,
+      kyc_verified: kycStatus === 'verified',
+      trust_score: computeTrustScore(schedRow.paid_installments, schedRow.overdue_installments),
+    };
+
     res.json({
-      customer: custRes.rows[0],
+      customer: customerRecord,
       loans: loansRes.rows,
       payments: paymentsRes.rows,
       communications: commsRes.rows,
@@ -196,20 +265,41 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
       city = 'Chennai',
       kyc_type = 'Aadhaar',
       kyc_number,
-      kyc_verified = false,
       preferred_language = 'ta',
       notes,
     } = req.body;
 
-    if (!full_name || !phone) {
-      return res.status(400).json({ error: 'Full name and phone number are required' });
+    const validName = validateCustomerName(full_name);
+    if (!validName) {
+      return res.status(400).json({
+        error: 'Full name must be at least 3 characters and contain only letters, spaces, or dots',
+      });
     }
+
+    const normalizedPhone = normalizeIndianPhone(phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({
+        error: 'Valid 10-digit Indian mobile number starting with 6-9 is required',
+      });
+    }
+
+    let normalizedWhatsapp = normalizedPhone;
+    if (whatsapp_number && String(whatsapp_number).trim() !== '') {
+      normalizedWhatsapp = normalizeIndianPhone(whatsapp_number);
+      if (!normalizedWhatsapp) {
+        return res.status(400).json({
+          error: 'Valid 10-digit Indian WhatsApp number starting with 6-9 is required',
+        });
+      }
+    }
+
+    const cleanTamilName = typeof tamil_name === 'string' ? tamil_name.trim() : '';
 
     const dupRes = await query(
       `SELECT id, customer_code, full_name, phone
        FROM customers
        WHERE organization_id = $1 AND (phone = $2 OR ($3 != '' AND kyc_number = $3))`,
-      [req.auth.organizationId, phone, kyc_number || '']
+      [req.auth.organizationId, normalizedPhone, kyc_number || '']
     );
 
     const code = 'FP-CUST-' + Math.floor(100 + Math.random() * 899);
@@ -224,19 +314,26 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
         req.auth.userId,
         req.auth.userId,
         code,
-        full_name,
-        tamil_name || full_name,
-        phone,
-        whatsapp_number || phone,
+        validName,
+        cleanTamilName,
+        normalizedPhone,
+        normalizedWhatsapp,
         email || '',
         address || '',
         city,
         kyc_type,
         kyc_number || '',
-        Boolean(kyc_verified),
+        false,
         preferred_language,
         notes || '',
       ]
+    );
+
+    await query(
+      `INSERT INTO customer_verifications
+       (organization_id, customer_id, check_type, status, notes)
+       VALUES ($1, $2, 'kyc_id', 'pending', 'Awaiting KYC verification')`,
+      [req.auth.organizationId, rows[0].id]
     );
 
     await writeAuditLog(null, {
@@ -245,11 +342,16 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
       action: 'customer.created',
       resourceType: 'customer',
       resourceId: rows[0].id,
-      afterState: rows[0],
+      afterState: { ...rows[0], kyc_status: 'pending' },
       req,
     });
 
-    const created = rows[0];
+    const created = {
+      ...rows[0],
+      kyc_status: 'pending',
+      kyc_verified: false,
+      trust_score: null,
+    };
     if (dupRes.rows.length > 0) {
       created.duplicate_warning = dupRes.rows;
     }
@@ -435,6 +537,13 @@ router.post('/:id/verifications', authenticateToken, requirePermission('customer
        RETURNING *`,
       [req.auth.organizationId, id, check_type, status, verifiedBy, verifiedAt, notes]
     );
+
+    if (check_type === 'kyc_id') {
+      await query(
+        `UPDATE customers SET kyc_verified = $1 WHERE id = $2 AND organization_id = $3`,
+        [status === 'verified', id, req.auth.organizationId]
+      );
+    }
 
     await writeAuditLog(null, {
       organizationId: req.auth.organizationId,

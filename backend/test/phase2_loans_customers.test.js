@@ -322,9 +322,43 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     const c360 = await api(`/api/customers/${custId}/360`, { token: orgA.manager.token });
     assert.equal(c360.status, 200);
     assert.equal(c360.data.relationships.length, 1);
-    assert.equal(c360.data.verifications.length, 1);
+    assert.equal(c360.data.verifications.length, 2);
+    assert.equal(c360.data.customer.kyc_status, 'verified');
     assert.equal(c360.data.collateral.length, 1);
     assert.equal(c360.data.loans.length, 1);
     assert.equal(c360.data.outstanding_summary.principal_outstanding, 100000);
+  });
+
+  it('validates Indian phone/name, defaults KYC to pending, and computes trust_score dynamically', async () => {
+    const org = await createOrgWithUsers('Validation Org');
+
+    // Invalid short phone -> 400
+    const badPhone = await api('/api/customers', {
+      method: 'POST',
+      token: org.manager.token,
+      body: { full_name: 'Karthik Kumar', phone: '91' },
+    });
+    assert.equal(badPhone.status, 400);
+
+    // Invalid short/numeric name -> 400
+    const badName = await api('/api/customers', {
+      method: 'POST',
+      token: org.manager.token,
+      body: { full_name: 'ab', phone: '9876543210' },
+    });
+    assert.equal(badName.status, 400);
+
+    // Valid +91 phone normalizes to 10 digits, defaults KYC to pending, keeps blank tamil_name, null trust_score
+    const created = await api('/api/customers', {
+      method: 'POST',
+      token: org.manager.token,
+      body: { full_name: 'Karthik Kumar', phone: '+91 98765 43210', kyc_verified: true },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.data.phone, '9876543210');
+    assert.equal(created.data.tamil_name, '');
+    assert.equal(created.data.kyc_status, 'pending');
+    assert.equal(created.data.kyc_verified, false);
+    assert.equal(created.data.trust_score, null);
   });
 });
