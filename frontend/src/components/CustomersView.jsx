@@ -5,33 +5,13 @@ import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Skeleton, EmptyState, ProgressBar, Money } from './ui';
 
-export default function CustomersView({ lang, refreshKey, onCustomerCreated, openAddTrigger }) {
+export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   const { can } = useWorkspace();
   const t = translations[lang];
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
-  const [showAdd, setShowAdd] = useState(false);
-
-  useEffect(() => {
-    if (openAddTrigger > 0 && can('customers', 'create')) {
-      setShowAdd(true);
-    }
-  }, [openAddTrigger, can]);
   const [detail, setDetail] = useState(null);
-  const [form, setForm] = useState({
-    full_name: '',
-    tamil_name: '',
-    phone: '',
-    whatsapp_number: '',
-    city: 'Chennai',
-    address: '',
-    kyc_type: 'Aadhaar',
-    kyc_number: '',
-    kyc_verified: true,
-    preferred_language: 'ta',
-    notes: '',
-  });
 
   useEffect(() => {
     loadCustomers();
@@ -45,30 +25,6 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated, ope
     } finally {
       setLoading(false);
     }
-  }
-
-  async function handleCreate(e) {
-    e.preventDefault();
-    await apiFetch('/customers', {
-      method: 'POST',
-      body: JSON.stringify(form),
-    });
-    setShowAdd(false);
-    setForm({
-      full_name: '',
-      tamil_name: '',
-      phone: '',
-      whatsapp_number: '',
-      city: 'Chennai',
-      address: '',
-      kyc_type: 'Aadhaar',
-      kyc_number: '',
-      kyc_verified: true,
-      preferred_language: 'ta',
-      notes: '',
-    });
-    loadCustomers();
-    if (onCustomerCreated) onCustomerCreated();
   }
 
   async function openDetail(id) {
@@ -108,7 +64,7 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated, ope
               </span>
             )}
             {can('customers', 'create') && (
-              <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
+              <button className="btn btn-primary" onClick={onOpenAddCustomer}>
                 <UserPlus size={16} strokeWidth={2} />
                 {t.actions.addCustomer}
               </button>
@@ -176,75 +132,6 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated, ope
             </div>
           </div>
         ))
-      )}
-
-      {/* Add Customer Modal */}
-      {showAdd && (
-        <div className="modal-backdrop" onClick={() => setShowAdd(false)}>
-          <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <h2 className="modal-title">
-                  <UserPlus size={20} style={{ color: 'var(--primary)', verticalAlign: '-4px', marginRight: 6 }} />
-                  {t.actions.addCustomer}
-                </h2>
-              </div>
-              <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setShowAdd(false)}><X size={16} /></button>
-            </div>
-            <form onSubmit={handleCreate}>
-              <div className="grid-12" style={{ gap: 12 }}>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'பெயர் (ஆங்கிலம்) *' : 'Full Name (English) *'}</label>
-                  <input className="input" required value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label tamil-text">பெயர் (Tamil Name)</label>
-                  <input className="input tamil-text" value={form.tamil_name} onChange={(e) => setForm({ ...form, tamil_name: e.target.value })} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'தொலைபேசி எண் *' : 'Phone Number *'}</label>
-                  <input className="input" required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'WhatsApp எண்' : 'WhatsApp Number'}</label>
-                  <input className="input" value={form.whatsapp_number} onChange={(e) => setForm({ ...form, whatsapp_number: e.target.value })} placeholder={lang === 'ta' ? 'காலியாக இருந்தால் தொலைபேசி எண்' : 'Same as phone if blank'} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'நகரம்' : 'City'}</label>
-                  <input className="input" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'விருப்ப மொழி' : 'Preferred Language'}</label>
-                  <select className="select" value={form.preferred_language} onChange={(e) => setForm({ ...form, preferred_language: e.target.value })}>
-                    <option value="ta">Tamil (தமிழ்)</option>
-                    <option value="en">English</option>
-                    <option value="bilingual">Bilingual (EN + TA)</option>
-                  </select>
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'KYC வகை' : 'KYC Type'}</label>
-                  <select className="select" value={form.kyc_type} onChange={(e) => setForm({ ...form, kyc_type: e.target.value })}>
-                    <option value="Aadhaar">Aadhaar</option>
-                    <option value="PAN">PAN</option>
-                    <option value="Voter ID">Voter ID</option>
-                  </select>
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'KYC எண்' : 'KYC Number'}</label>
-                  <input className="input" value={form.kyc_number} onChange={(e) => setForm({ ...form, kyc_number: e.target.value })} />
-                </div>
-                <div className="col-12 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'முகவரி' : 'Address'}</label>
-                  <input className="input" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
-                </div>
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={() => setShowAdd(false)}>{lang === 'ta' ? 'ரத்து' : 'Cancel'}</button>
-                <button type="submit" className="btn btn-primary">{lang === 'ta' ? 'சேமி' : 'Save Customer'}</button>
-              </div>
-            </form>
-          </div>
-        </div>
       )}
 
       {/* Customer 360 Ledger Modal */}

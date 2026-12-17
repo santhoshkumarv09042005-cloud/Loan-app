@@ -39,6 +39,7 @@ import WorkspaceSettingsView from './components/WorkspaceSettingsView';
 import AuditLogsView from './components/AuditLogsView';
 import CreateLoanModal from './components/CreateLoanModal';
 import RecordPaymentModal from './components/RecordPaymentModal';
+import AddCustomerModal from './components/AddCustomerModal';
 import { Avatar, Breadcrumb } from './components/ui';
 
 const NAV_ICON_MAP = {
@@ -83,7 +84,7 @@ export default function App() {
   const { theme, setTheme } = useTheme();
 
   const [showCreateLoan, setShowCreateLoan] = useState(false);
-  const [openAddCustomerTick, setOpenAddCustomerTick] = useState(0);
+  const [showAddCustomer, setShowAddCustomer] = useState(false);
   const [paymentModalLoanId, setPaymentModalLoanId] = useState(null);
   const [showRecordPayment, setShowRecordPayment] = useState(false);
 
@@ -529,10 +530,7 @@ export default function App() {
                 onOpenQuickReminder={handleOpenQuickReminder}
                 onOpenCreateLoan={() => setShowCreateLoan(true)}
                 onOpenRecordPayment={() => handleOpenRecordPayment(null)}
-                onOpenAddCustomer={() => {
-                  setOpenAddCustomerTick((n) => n + 1);
-                  setActiveTab('customers');
-                }}
+                onOpenAddCustomer={() => setShowAddCustomer(true)}
               />
             </RequirePermission>
           )}
@@ -552,8 +550,7 @@ export default function App() {
               <CustomersView
                 lang={lang}
                 refreshKey={refreshKey}
-                onCustomerCreated={triggerRefresh}
-                openAddTrigger={openAddCustomerTick}
+                onOpenAddCustomer={() => setShowAddCustomer(true)}
               />
             </RequirePermission>
           )}
@@ -625,6 +622,14 @@ export default function App() {
         </main>
       </div>
 
+      {showAddCustomer && can('customers', 'create') && (
+        <AddCustomerModal
+          lang={lang}
+          onClose={() => setShowAddCustomer(false)}
+          onCreated={triggerRefresh}
+        />
+      )}
+
       {showCreateLoan && can('loans', 'create') && (
         <CreateLoanModal
           lang={lang}
@@ -654,7 +659,7 @@ export default function App() {
                   className="dropdown-item"
                   onClick={() => {
                     setFabOpen(false);
-                    setActiveTab('customers');
+                    setShowAddCustomer(true);
                   }}
                 >
                   <UserPlus size={15} strokeWidth={1.7} />
