@@ -86,6 +86,22 @@ export async function initDatabase() {
     await activePool.query(schemaSql);
     await runMigrations(activePool, dbEngine === 'postgres' ? 'postgres' : 'memory');
 
+    // Ensure employees permissions exist and are granted to business_owner roles
+    await activePool.query(`
+      INSERT INTO permissions (module, action, description) VALUES
+        ('employees', 'view', 'View staff and user accounts'),
+        ('employees', 'create', 'Provision new staff and user accounts')
+      ON CONFLICT (module, action) DO NOTHING
+    `);
+    await activePool.query(`
+      INSERT INTO role_permissions (role_id, permission_id)
+      SELECT r.id, p.id
+      FROM roles r
+      JOIN permissions p ON p.module = 'employees' AND p.action IN ('view', 'create')
+      WHERE r.slug = 'business_owner'
+      ON CONFLICT (role_id, permission_id) DO NOTHING
+    `);
+
     // Seed if users table is empty
     const { rows } = await activePool.query('SELECT COUNT(*)::int AS cnt FROM users');
     if (rows[0].cnt === 0) {

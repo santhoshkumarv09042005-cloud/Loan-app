@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, ShieldCheck, CheckCircle2, AlertTriangle, Info, Lock } from 'lucide-react';
+import { Settings, ShieldCheck, CheckCircle2, AlertTriangle, Info, Lock, UserPlus, Copy, Check } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { formatINR } from '../i18n/translations';
@@ -104,6 +104,62 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
   }, [operatingMode, enabledModules]);
 
   const canConfigure = can('settings', 'configure');
+  const canCreateUsers = can('employees', 'create');
+
+  const [roles, setRoles] = useState([]);
+  const [branches, setBranches] = useState([]);
+  const [staffName, setStaffName] = useState('');
+  const [staffEmail, setStaffEmail] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [staffRole, setStaffRole] = useState('collection_agent');
+  const [staffBranchId, setStaffBranchId] = useState('');
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [userError, setUserError] = useState(null);
+  const [provisionedCreds, setProvisionedCreds] = useState(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
+
+  useEffect(() => {
+    if (!canCreateUsers) return;
+    apiFetch('/users')
+      .then((res) => {
+        setRoles(res.roles || []);
+        setBranches(res.branches || []);
+        if (res.branches?.[0]) setStaffBranchId(String(res.branches[0].id));
+        if (res.roles?.some((r) => r.slug === 'collection_agent')) {
+          setStaffRole('collection_agent');
+        } else if (res.roles?.[0]) {
+          setStaffRole(res.roles[0].slug);
+        }
+      })
+      .catch(() => {});
+  }, [canCreateUsers]);
+
+  async function handleCreateUser(e) {
+    e.preventDefault();
+    setCreatingUser(true);
+    setUserError(null);
+    setProvisionedCreds(null);
+    try {
+      const res = await apiFetch('/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: staffName,
+          email: staffEmail,
+          password: staffPassword,
+          role_slug: staffRole,
+          branch_id: staffBranchId ? Number(staffBranchId) : undefined,
+        }),
+      });
+      setProvisionedCreds(res.credentials);
+      setStaffName('');
+      setStaffEmail('');
+      setStaffPassword('');
+    } catch (err) {
+      setUserError(err.message);
+    } finally {
+      setCreatingUser(false);
+    }
+  }
 
   function toggleModule(modId) {
     if (!canConfigure || modId === 'settings') return;
@@ -321,6 +377,124 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
           </div>
         )}
       </form>
+
+      {canCreateUsers && (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <UserPlus size={16} />
+                {lang === 'ta' ? 'புதிய ஊழியர் கணக்கு உருவாக்கு' : 'Create User / Staff Account'}
+              </h3>
+              <div className="card-subtitle tamil-text">
+                {lang === 'ta'
+                  ? 'நிர்வாகிகள் மட்டுமே ஊழியர்களுக்கான உள்நுழைவு கணக்குகளை உருவாக்க முடியும்.'
+                  : 'Admin-provisioned accounts: create login credentials and assign role & branch.'}
+              </div>
+            </div>
+          </div>
+
+          {userError && (
+            <div className="alert alert-danger" style={{ marginBottom: 14 }}>
+              <AlertTriangle size={16} />
+              <span>{userError}</span>
+            </div>
+          )}
+
+          {provisionedCreds && (
+            <div className="callout" style={{ marginBottom: 16 }}>
+              <div className="row row-between" style={{ marginBottom: 6 }}>
+                <strong style={{ color: 'var(--success)' }}>
+                  {lang === 'ta' ? 'கணக்கு உருவாக்கப்பட்டது (ஒரு முறை மட்டும் காட்டப்படும்)' : 'Account Provisioned (Share Once)'}
+                </strong>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    navigator.clipboard.writeText(
+                      `Email: ${provisionedCreds.email}\nPassword: ${provisionedCreds.initial_password}\nRole: ${provisionedCreds.role}\nBranch: ${provisionedCreds.branch}`
+                    );
+                    setCopiedCreds(true);
+                    setTimeout(() => setCopiedCreds(false), 2000);
+                  }}
+                >
+                  {copiedCreds ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedCreds ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <div className="text-sm tabular">
+                Login ID: <strong>{provisionedCreds.email}</strong> • Initial Password: <strong>{provisionedCreds.initial_password}</strong> • Role: <strong>{provisionedCreds.role}</strong> ({provisionedCreds.branch})
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleCreateUser}>
+            <div className="grid-12" style={{ gap: 12 }}>
+              <div className="col-4 form-group">
+                <label className="form-label">{lang === 'ta' ? 'முழு பெயர் *' : 'Full Name *'}</label>
+                <input
+                  className="input"
+                  value={staffName}
+                  onChange={(e) => setStaffName(e.target.value)}
+                  placeholder="Karthik S"
+                  required
+                />
+              </div>
+              <div className="col-4 form-group">
+                <label className="form-label">{lang === 'ta' ? 'மின்னஞ்சல் / உள்நுழைவு ID *' : 'Email / Login ID *'}</label>
+                <input
+                  type="email"
+                  className="input"
+                  value={staffEmail}
+                  onChange={(e) => setStaffEmail(e.target.value)}
+                  placeholder="agent@kaveri.in"
+                  required
+                />
+              </div>
+              <div className="col-4 form-group">
+                <label className="form-label">{lang === 'ta' ? 'ஆரம்ப கடவுச்சொல் *' : 'Initial Password *'}</label>
+                <input
+                  type="password"
+                  className="input"
+                  value={staffPassword}
+                  onChange={(e) => setStaffPassword(e.target.value)}
+                  placeholder="Min 6 characters"
+                  minLength={6}
+                  required
+                />
+              </div>
+              <div className="col-6 form-group">
+                <label className="form-label">{lang === 'ta' ? 'பங்கு (Role) *' : 'Role *'}</label>
+                <select className="select" value={staffRole} onChange={(e) => setStaffRole(e.target.value)}>
+                  {roles.map((r) => (
+                    <option key={r.slug} value={r.slug}>
+                      {r.name} ({r.record_scope})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="col-6 form-group">
+                <label className="form-label">{lang === 'ta' ? 'கிளை (Branch)' : 'Branch'}</label>
+                <select className="select" value={staffBranchId} onChange={(e) => setStaffBranchId(e.target.value)}>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="row row-end">
+              <button type="submit" className="btn btn-primary" disabled={creatingUser}>
+                <UserPlus size={15} />
+                {creatingUser
+                  ? lang === 'ta' ? 'உருவாக்குகிறது...' : 'Creating...'
+                  : lang === 'ta' ? 'பயனர் கணக்கு உருவாக்கு' : 'Create User Account'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

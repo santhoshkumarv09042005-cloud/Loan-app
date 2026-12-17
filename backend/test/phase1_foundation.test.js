@@ -27,6 +27,43 @@ async function api(path, { method = 'GET', token, body } = {}) {
   return { status: res.status, data };
 }
 
+async function provisionOrgAndOwner({ name, email, password, businessName, operatingMode = 'small' }) {
+  const pool = await getPool();
+  const slug =
+    businessName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') +
+    '-' +
+    Math.floor(1000 + Math.random() * 9000);
+  const orgId = (
+    await pool.query(
+      `INSERT INTO organizations (name, slug, operating_mode) VALUES ($1, $2, $3) RETURNING id`,
+      [businessName, slug, operatingMode]
+    )
+  ).rows[0].id;
+  const branchId = (
+    await pool.query(
+      `INSERT INTO branches (organization_id, name, code) VALUES ($1, 'Main Branch', 'MAIN-01') RETURNING id`,
+      [orgId]
+    )
+  ).rows[0].id;
+  const roles = await seedOrganizationRoles(pool, orgId);
+  const hash = await bcrypt.hash(password, 10);
+  const user = (
+    await pool.query(
+      `INSERT INTO users (organization_id, branch_id, name, email, password_hash, role, branch_name)
+       VALUES ($1, $2, $3, $4, $5, 'business_owner', 'Main Branch') RETURNING *`,
+      [orgId, branchId, name, email, hash]
+    )
+  ).rows[0];
+  await pool.query(
+    `INSERT INTO user_roles (organization_id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`,
+    [orgId, user.id, roles.business_owner.id, branchId]
+  );
+  return { orgId, branchId, user, token: signToken(user) };
+}
+
 describe('Phase 1 — Secure Adaptive Foundation', () => {
   before(async () => {
     await resetDatabaseForTests();
@@ -45,43 +82,86 @@ describe('Phase 1 — Secure Adaptive Foundation', () => {
     }
   });
 
-  it('enforces strict cross-tenant isolation across list, detail, update, and export', async () => {
-    const regA = await api('/api/auth/register', {
+  it('blocks public self-registration (403) and allows admin-provisioned user login', async () => {
+    const pubReg = await api('/api/auth/register', {
       method: 'POST',
-      body: {
-        name: 'Owner A',
-        email: 'ownera@orga.in',
-        password: 'Password@123',
-        business_name: 'Org A Lending',
-      },
+      body: { name: 'Attacker', email: 'attacker@evil.in', password: 'Password@123' },
     });
-    assert.equal(regA.status, 201);
-    const tokenA = regA.data.token;
+    assert.equal(pubReg.status, 403);
 
-    const regB = await api('/api/auth/register', {
+    const orgOwner = await provisionOrgAndOwner({
+      name: 'Provision Owner',
+      email: 'prov.owner@kaveri.in',
+      password: 'Password@123',
+      businessName: 'Provision Lending',
+    });
+
+    // Business owner cannot assign business_owner role
+    const escalateRes = await api('/api/users', {
       method: 'POST',
+      token: orgOwner.token,
       body: {
-        name: 'Owner B',
-        email: 'ownerb@orgb.in',
+        name: 'Rogue Owner',
+        email: 'rogue@kaveri.in',
         password: 'Password@123',
-        business_name: 'Org B Lending',
+        role_slug: 'business_owner',
       },
     });
-    assert.equal(regB.status, 201);
-    const tokenB = regB.data.token;
+    assert.equal(escalateRes.status, 403);
+
+    // Business owner provisions a collection_agent
+    const createAgent = await api('/api/users', {
+      method: 'POST',
+      token: orgOwner.token,
+      body: {
+        name: 'Field Agent New',
+        email: 'new.agent@kaveri.in',
+        password: 'Password@123',
+        role_slug: 'collection_agent',
+        branch_id: orgOwner.branchId,
+      },
+    });
+    assert.equal(createAgent.status, 201);
+    assert.equal(createAgent.data.user.organization_id, orgOwner.orgId);
+
+    // Newly provisioned agent can immediately log in
+    const agentLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'new.agent@kaveri.in', password: 'Password@123' },
+    });
+    assert.equal(agentLogin.status, 200);
+    assert.ok(agentLogin.data.token);
+  });
+
+  it('enforces strict cross-tenant isolation across list, detail, update, and export', async () => {
+    const regA = await provisionOrgAndOwner({
+      name: 'Owner A',
+      email: 'ownera@orga.in',
+      password: 'Password@123',
+      businessName: 'Org A Lending',
+    });
+    const tokenA = regA.token;
+
+    const regB = await provisionOrgAndOwner({
+      name: 'Owner B',
+      email: 'ownerb@orgb.in',
+      password: 'Password@123',
+      businessName: 'Org B Lending',
+    });
+    const tokenB = regB.token;
 
     // Owner A creates a customer (even if body tries to spoof organization_id)
     const custA = await api('/api/customers', {
       method: 'POST',
       token: tokenA,
       body: {
-        organization_id: regB.data.user.organization_id, // spoof attempt must be ignored
+        organization_id: regB.orgId, // spoof attempt must be ignored
         full_name: 'Org A Customer',
         phone: '9000000001',
       },
     });
     assert.equal(custA.status, 201);
-    assert.equal(custA.data.organization_id, regA.data.user.organization_id);
+    assert.equal(custA.data.organization_id, regA.orgId);
 
     // Owner A creates a loan for that customer
     const loanA = await api('/api/loans', {
@@ -97,7 +177,7 @@ describe('Phase 1 — Secure Adaptive Foundation', () => {
     assert.equal(loanA.status, 201);
 
     // Owner B cannot list, view by ID, update, or export Org A's records
-    const listB = await api(`/api/customers?organization_id=${regA.data.user.organization_id}`, {
+    const listB = await api(`/api/customers?organization_id=${regA.orgId}`, {
       token: tokenB,
     });
     assert.equal(listB.status, 200);
@@ -243,18 +323,14 @@ describe('Phase 1 — Secure Adaptive Foundation', () => {
   });
 
   it('returns filtered workspace & navigation and preserves historical data when changing operating_mode', async () => {
-    const reg = await api('/api/auth/register', {
-      method: 'POST',
-      body: {
-        name: 'Mode Tester',
-        email: 'mode@financepro.in',
-        password: 'Password@123',
-        business_name: 'Mode Lending',
-        operating_mode: 'small',
-      },
+    const reg = await provisionOrgAndOwner({
+      name: 'Mode Tester',
+      email: 'mode@financepro.in',
+      password: 'Password@123',
+      businessName: 'Mode Lending',
+      operatingMode: 'small',
     });
-    assert.equal(reg.status, 201);
-    const token = reg.data.token;
+    const token = reg.token;
 
     const cust = await api('/api/customers', {
       method: 'POST',

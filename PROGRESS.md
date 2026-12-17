@@ -23,10 +23,7 @@
   - Semantic `<Money />` component (`--money-overdue`, `--money-outstanding`, `--money-received`, `--money-muted`) with `en-IN` grouping and `tabular-nums`, plus `EN | தமிழ்` (`EN | த` on mobile) localization.
   - Responsive mobile drawer (`<= 1024px`), bottom-right Quick Action FAB (`<= 768px`), and mobile card views verified across `320px`–`1280px` (`npm run build` passing).
 
----
-
-## Pending Hardening Note (Before Production)
-- **Admin-Provisioned Login Model:** Public self-registration (`POST /api/auth/register` in [auth.js](file:///home/spix/FinancePro/backend/src/routes/auth.js) and the sign-up toggle in [AuthScreen.jsx](file:///home/spix/FinancePro/frontend/src/components/AuthScreen.jsx)) is currently still enabled (and used by `phase1_foundation.test.js`). Restricting `POST /api/auth/register` to `403` and replacing public sign-up with admin-provisioned user creation should be completed alongside Phase 2 user management.
+- **Admin-Provisioned Login Model:** Public self-registration (`POST /api/auth/register`) disabled with `403`, public registration removed from [AuthScreen.jsx](file:///home/spix/FinancePro/frontend/src/components/AuthScreen.jsx), and admin user provisioning (`POST /api/users` + `WorkspaceSettingsView.jsx` Create User form) restricted to Super Admin / Business Owner (`employees:create`).
 
 ---
 
