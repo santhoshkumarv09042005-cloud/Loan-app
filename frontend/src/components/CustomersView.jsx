@@ -5,13 +5,19 @@ import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Skeleton, EmptyState, ProgressBar, Money } from './ui';
 
-export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
+export default function CustomersView({ lang, refreshKey, onCustomerCreated, openAddTrigger }) {
   const { can } = useWorkspace();
   const t = translations[lang];
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
+
+  useEffect(() => {
+    if (openAddTrigger > 0 && can('customers', 'create')) {
+      setShowAdd(true);
+    }
+  }, [openAddTrigger, can]);
   const [detail, setDetail] = useState(null);
   const [form, setForm] = useState({
     full_name: '',

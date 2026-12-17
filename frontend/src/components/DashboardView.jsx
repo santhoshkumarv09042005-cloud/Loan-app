@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   TrendingUp,
   Activity,
+  UserPlus,
 } from 'lucide-react';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -20,6 +21,7 @@ export default function DashboardView({
   onNavigate,
   onOpenRecordPayment,
   onOpenCreateLoan,
+  onOpenAddCustomer,
 }) {
   const { can, user, organization } = useWorkspace();
   const t = translations[lang];
@@ -121,8 +123,14 @@ export default function DashboardView({
               : 'Here’s today’s lending & collection overview'}
           </p>
         </div>
-        {(can('payments', 'create') || can('loans', 'create')) && (
+        {(can('customers', 'create') || can('payments', 'create') || can('loans', 'create')) && (
           <div className="page-actions">
+            {can('customers', 'create') && (
+              <button className="btn btn-secondary" onClick={onOpenAddCustomer}>
+                <UserPlus size={15} strokeWidth={1.7} />
+                {t.actions.addCustomer}
+              </button>
+            )}
             {can('payments', 'create') && (
               <button className="btn btn-secondary" onClick={onOpenRecordPayment}>
                 <IndianRupee size={15} strokeWidth={1.7} />

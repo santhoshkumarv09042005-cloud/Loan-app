@@ -83,6 +83,7 @@ export default function App() {
   const { theme, setTheme } = useTheme();
 
   const [showCreateLoan, setShowCreateLoan] = useState(false);
+  const [openAddCustomerTick, setOpenAddCustomerTick] = useState(0);
   const [paymentModalLoanId, setPaymentModalLoanId] = useState(null);
   const [showRecordPayment, setShowRecordPayment] = useState(false);
 
@@ -528,6 +529,10 @@ export default function App() {
                 onOpenQuickReminder={handleOpenQuickReminder}
                 onOpenCreateLoan={() => setShowCreateLoan(true)}
                 onOpenRecordPayment={() => handleOpenRecordPayment(null)}
+                onOpenAddCustomer={() => {
+                  setOpenAddCustomerTick((n) => n + 1);
+                  setActiveTab('customers');
+                }}
               />
             </RequirePermission>
           )}
@@ -548,6 +553,7 @@ export default function App() {
                 lang={lang}
                 refreshKey={refreshKey}
                 onCustomerCreated={triggerRefresh}
+                openAddTrigger={openAddCustomerTick}
               />
             </RequirePermission>
           )}
