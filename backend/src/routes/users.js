@@ -72,13 +72,33 @@ router.get('/', authenticateToken, requirePermission('employees', 'view'), async
       };
     });
 
+    const rolePermsRes = await query(
+      `SELECT rp.role_id, p.module
+       FROM role_permissions rp
+       JOIN permissions p ON p.id = rp.permission_id
+       JOIN roles r ON r.id = rp.role_id
+       WHERE r.organization_id = $1`,
+      [orgId]
+    );
+    const modulesByRole = new Map();
+    for (const row of rolePermsRes.rows) {
+      if (!modulesByRole.has(row.role_id)) modulesByRole.set(row.role_id, new Set());
+      modulesByRole.get(row.role_id).add(row.module);
+    }
+
+    const enrichedRoles = rolesRes.rows.map((r) => ({
+      ...r,
+      modules: Array.from(modulesByRole.get(r.id) || []).sort(),
+    }));
+
     const assignableRoles = isSuperAdmin(req.auth)
-      ? rolesRes.rows
-      : rolesRes.rows.filter((r) => ALLOWED_STAFF_ROLES.includes(r.slug));
+      ? enrichedRoles
+      : enrichedRoles.filter((r) => ALLOWED_STAFF_ROLES.includes(r.slug));
 
     res.json({
       users: enrichedUsers,
       roles: assignableRoles,
+      all_roles: enrichedRoles,
       branches: branchesRes.rows,
     });
   } catch (err) {
@@ -95,6 +115,7 @@ router.post('/', authenticateToken, requirePermission('employees', 'create'), as
       role_slug = 'collection_agent',
       branch_id,
       organization_id,
+      approval_limit,
     } = req.body;
 
     if (!name || !email || !password) {
@@ -128,6 +149,22 @@ router.post('/', authenticateToken, requirePermission('employees', 'create'), as
     const targetRole = roleRes.rows[0];
     if (!targetRole) {
       return res.status(400).json({ error: `Role '${role_slug}' not found in organization` });
+    }
+
+    if (
+      approval_limit !== undefined &&
+      approval_limit !== '' &&
+      ['branch_manager', 'loan_officer'].includes(targetRole.slug)
+    ) {
+      const lim = Number(approval_limit);
+      if (Number.isNaN(lim) || lim < 0) {
+        return res.status(400).json({ error: 'approval_limit must be a non-negative number' });
+      }
+      await query(`UPDATE roles SET approval_limit = $1 WHERE id = $2 AND organization_id = $3`, [
+        lim,
+        targetRole.id,
+        targetOrgId,
+      ]);
     }
 
     let resolvedBranchId = branch_id ? Number(branch_id) : req.auth.branchId;

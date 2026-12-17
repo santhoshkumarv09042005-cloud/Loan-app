@@ -1,5 +1,6 @@
 import express from 'express';
-import { query } from '../db/index.js';
+import bcrypt from 'bcryptjs';
+import { query, getPool, seedOrganizationRoles, seedDefaultLoanProducts } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { writeAuditLog } from '../utils/audit.js';
 
@@ -8,17 +9,166 @@ const router = express.Router();
 const SUPER_ADMIN_ROLES = ['platform_super_admin', 'super_admin'];
 const OWNER_ROLES = [...SUPER_ADMIN_ROLES, 'business_owner'];
 
-function getRoleSlug(auth) {
-  return auth?.roleSlug || auth?.user?.role || '';
-}
+const MODE_DEFAULT_MODULES = {
+  solo: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'settings'],
+  small: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'audit', 'settings'],
+  medium: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
+  enterprise: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
+};
 
 function isSuperAdmin(auth) {
-  return SUPER_ADMIN_ROLES.includes(getRoleSlug(auth));
+  return SUPER_ADMIN_ROLES.includes(auth?.user?.role) || SUPER_ADMIN_ROLES.includes(auth?.roleSlug);
 }
 
 function isOwnerOrSuper(auth) {
-  return OWNER_ROLES.includes(getRoleSlug(auth));
+  return isSuperAdmin(auth) || auth?.user?.role === 'business_owner' || auth?.roleSlug === 'business_owner';
 }
+
+// GET /api/organizations (Super Admin only)
+router.get('/organizations', authenticateToken, async (req, res) => {
+  try {
+    if (!isSuperAdmin(req.auth)) {
+      return res.status(403).json({ error: 'Only Platform Super Admin can list all organizations' });
+    }
+    const { rows } = await query(`
+      SELECT o.*,
+        (SELECT COUNT(*)::int FROM branches b WHERE b.organization_id = o.id) AS branch_count,
+        (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS user_count
+      FROM organizations o
+      ORDER BY o.id ASC
+    `);
+    res.json({ organizations: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/organizations (Super Admin only — atomic org + branch + roles + business_owner provisioning)
+router.post('/organizations', authenticateToken, async (req, res) => {
+  if (!isSuperAdmin(req.auth)) {
+    return res.status(403).json({ error: 'Only Platform Super Admin can create organizations' });
+  }
+
+  const {
+    name,
+    branch_name = 'Main Branch',
+    branch_code = 'MAIN-01',
+    currency = 'INR',
+    operating_mode = 'medium',
+    enabled_modules,
+    owner_name,
+    owner_email,
+    owner_password,
+  } = req.body || {};
+
+  if (!name || !String(name).trim()) {
+    return res.status(400).json({ error: 'Organization name is required' });
+  }
+  if (!owner_name || !owner_email || !owner_password) {
+    return res.status(400).json({ error: 'Business Owner name, email, and initial password are required' });
+  }
+  if (String(owner_password).length < 6) {
+    return res.status(400).json({ error: 'Initial password must be at least 6 characters' });
+  }
+  if (!['solo', 'small', 'medium', 'enterprise'].includes(operating_mode)) {
+    return res.status(400).json({ error: 'Invalid operating_mode' });
+  }
+
+  const normalizedEmail = String(owner_email).trim().toLowerCase();
+  const existingEmail = await query('SELECT id FROM users WHERE email = $1', [normalizedEmail]);
+  if (existingEmail.rows.length > 0) {
+    return res.status(409).json({ error: 'Owner email is already registered' });
+  }
+
+  const baseSlug = String(name)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'org';
+  const slug = `${baseSlug}-${Math.floor(100 + Math.random() * 899)}`;
+  const resolvedModules =
+    Array.isArray(enabled_modules) && enabled_modules.length > 0
+      ? Array.from(new Set([...enabled_modules, 'settings']))
+      : MODE_DEFAULT_MODULES[operating_mode];
+
+  const passwordHash = await bcrypt.hash(String(owner_password), 10);
+  const pool = await getPool();
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const orgRes = await client.query(
+      `INSERT INTO organizations (name, slug, operating_mode, enabled_modules, currency, locale, settings)
+       VALUES ($1, $2, $3, $4::jsonb, $5, 'en', '{}'::jsonb)
+       RETURNING *`,
+      [String(name).trim(), slug, operating_mode, JSON.stringify(resolvedModules), currency]
+    );
+    const org = orgRes.rows[0];
+
+    const branchRes = await client.query(
+      `INSERT INTO branches (organization_id, name, code, is_active)
+       VALUES ($1, $2, $3, TRUE)
+       RETURNING *`,
+      [org.id, String(branch_name).trim(), String(branch_code).trim().toUpperCase()]
+    );
+    const branch = branchRes.rows[0];
+
+    const roles = await seedOrganizationRoles(client, org.id);
+    await seedDefaultLoanProducts(client, org.id);
+
+    const ownerUserRes = await client.query(
+      `INSERT INTO users (organization_id, branch_id, name, email, password_hash, role, branch_name, preferred_lang)
+       VALUES ($1, $2, $3, $4, $5, 'business_owner', $6, 'en')
+       RETURNING id, organization_id, branch_id, name, email, role, branch_name, preferred_lang, is_active, created_at`,
+      [org.id, branch.id, String(owner_name).trim(), normalizedEmail, passwordHash, branch.name]
+    );
+    const ownerUser = ownerUserRes.rows[0];
+
+    await client.query(
+      `INSERT INTO user_roles (organization_id, user_id, role_id, branch_id)
+       VALUES ($1, $2, $3, $4)`,
+      [org.id, ownerUser.id, roles.business_owner.id, branch.id]
+    );
+
+    await writeAuditLog(client, {
+      organizationId: org.id,
+      actorUserId: req.auth.userId,
+      action: 'organization.created',
+      resourceType: 'organization',
+      resourceId: org.id,
+      reason: `Onboarded ${org.name} (${operating_mode})`,
+      afterState: {
+        id: org.id,
+        name: org.name,
+        slug: org.slug,
+        operating_mode: org.operating_mode,
+        enabled_modules: org.enabled_modules,
+        owner_email: ownerUser.email,
+      },
+      req,
+    });
+
+    await client.query('COMMIT');
+    res.status(201).json({
+      organization: org,
+      branch,
+      owner: ownerUser,
+      credentials: {
+        email: normalizedEmail,
+        initial_password: owner_password,
+        role: 'business_owner',
+        organization: org.name,
+        branch: branch.name,
+      },
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
+  }
+});
 
 // PATCH /api/organizations/:id
 router.patch('/organizations/:id', authenticateToken, async (req, res) => {
@@ -27,7 +177,8 @@ router.patch('/organizations/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Only Super Admin or Business Owner can update organization settings' });
     }
     const targetOrgId = Number(req.params.id);
-    if (!isSuperAdmin(req.auth) && targetOrgId !== req.auth.organizationId) {
+    const superAdmin = isSuperAdmin(req.auth);
+    if (!superAdmin && targetOrgId !== req.auth.organizationId) {
       return res.status(403).json({ error: 'Business Owners can only edit their own organization' });
     }
 
@@ -36,10 +187,17 @@ router.patch('/organizations/:id', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Organization not found' });
     }
 
-    const { name, operating_mode, enabled_modules, currency, locale, settings } = req.body;
-    if (currency !== undefined && !isSuperAdmin(req.auth)) {
-      return res.status(403).json({ error: 'Only Super Admin can change organization currency' });
+    const { name, operating_mode, enabled_modules, currency, locale, settings, reason = null } = req.body || {};
+    if (!superAdmin && (operating_mode !== undefined || enabled_modules !== undefined || currency !== undefined)) {
+      return res.status(403).json({
+        error: 'Only Platform Super Admin can change operating mode, enabled modules, or currency',
+      });
     }
+
+    const mergedSettings =
+      settings && typeof settings === 'object'
+        ? { ...(beforeRes.rows[0].settings || {}), ...settings }
+        : null;
 
     const { rows } = await query(
       `UPDATE organizations
@@ -58,7 +216,7 @@ router.patch('/organizations/:id', authenticateToken, async (req, res) => {
         enabled_modules ? JSON.stringify(enabled_modules) : null,
         currency ?? null,
         locale ?? null,
-        settings ? JSON.stringify(settings) : null,
+        mergedSettings ? JSON.stringify(mergedSettings) : null,
         targetOrgId,
       ]
     );
@@ -69,6 +227,7 @@ router.patch('/organizations/:id', authenticateToken, async (req, res) => {
       action: 'organization.updated',
       resourceType: 'organization',
       resourceId: targetOrgId,
+      reason: typeof reason === 'string' && reason.trim() ? reason.trim() : null,
       beforeState: beforeRes.rows[0],
       afterState: rows[0],
       req,
@@ -92,14 +251,15 @@ router.patch('/roles/:id', authenticateToken, async (req, res) => {
     if (!targetRole) {
       return res.status(404).json({ error: 'Role not found' });
     }
-    if (!isSuperAdmin(req.auth) && targetRole.organization_id !== req.auth.organizationId) {
+    const superAdmin = isSuperAdmin(req.auth);
+    if (!superAdmin && targetRole.organization_id !== req.auth.organizationId) {
       return res.status(403).json({ error: 'Cannot edit roles outside your organization' });
     }
-    if (!isSuperAdmin(req.auth) && ['business_owner', 'super_admin', 'platform_super_admin'].includes(targetRole.slug)) {
+    if (!superAdmin && ['business_owner', 'super_admin', 'platform_super_admin'].includes(targetRole.slug)) {
       return res.status(403).json({ error: 'Business Owners can only update subordinate role limits' });
     }
 
-    const { approval_limit, name } = req.body;
+    const { approval_limit, name, reason = null } = req.body || {};
     if (approval_limit !== undefined && (Number.isNaN(Number(approval_limit)) || Number(approval_limit) < 0)) {
       return res.status(400).json({ error: 'approval_limit must be a non-negative number' });
     }
@@ -120,6 +280,7 @@ router.patch('/roles/:id', authenticateToken, async (req, res) => {
       action: 'role.updated',
       resourceType: 'role',
       resourceId: roleId,
+      reason: typeof reason === 'string' && reason.trim() ? reason.trim() : null,
       beforeState: targetRole,
       afterState: rows[0],
       req,

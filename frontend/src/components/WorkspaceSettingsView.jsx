@@ -1,80 +1,40 @@
-import React, { useState, useEffect } from 'react';
-import { Settings, ShieldCheck, CheckCircle2, AlertTriangle, Info, Lock, UserPlus, Copy, Check, Trash2, UserX, UserCheck, X, Pencil } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Settings,
+  ShieldCheck,
+  CheckCircle2,
+  AlertTriangle,
+  Info,
+  Lock,
+  UserPlus,
+  Copy,
+  Check,
+  Trash2,
+  UserX,
+  UserCheck,
+  X,
+  Pencil,
+  Building2,
+  Plus,
+} from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { formatINR } from '../i18n/translations';
 import ReasonModal from './ReasonModal';
 
 const OPERATING_MODES = [
-  {
-    id: 'solo',
-    enTitle: 'Solo Lender',
-    taTitle: 'தனிநபர் கடன் வழங்குநர்',
-    enBullets: [
-      'Minimal, distraction-free navigation',
-      'Quick customer, loan, and payment actions',
-      'Simple portfolio reports',
-      'Hides team and branch complexity by default',
-    ],
-    taBullets: [
-      'எளிய, கவனச்சிதறலற்ற வழிசெலுத்தல்',
-      'விரைவு வாடிக்கையாளர், கடன் & வசூல் செயல்கள்',
-      'எளிய கடன் அறிக்கைகள்',
-      'குழு மற்றும் கிளை சிக்கல்கள் இயல்பாக மறைக்கப்படும்',
-    ],
-  },
-  {
-    id: 'small',
-    enTitle: 'Small Business',
-    taTitle: 'சிறு வணிகம்',
-    enBullets: [
-      'Owner plus staff or collection agents',
-      'Daily collections & promise-to-pay tracking',
-      'Basic approvals & employee activity',
-      'Audit logs enabled for accountability',
-    ],
-    taBullets: [
-      'உரிமையாளர் மற்றும் வசூல் ஊழியர்கள்',
-      'தினசரி வசூல் & வாக்குறுதி கண்காணிப்பு',
-      'அடிப்படை ஒப்புதல்கள் & ஊழியர் செயல்பாடு',
-      'பொறுப்புணர்வுக்கு தணிக்கை பதிவுகள்',
-    ],
-  },
-  {
-    id: 'medium',
-    enTitle: 'Medium Business',
-    taTitle: 'நடுத்தர வணிகம்',
-    enBullets: [
-      'Multiple teams and branch operations',
-      'Branch & team performance dashboards',
-      'Approval chains & collection targets',
-      'Consolidated cross-branch reporting',
-    ],
-    taBullets: [
-      'பல குழுக்கள் மற்றும் கிளை செயல்பாடுகள்',
-      'கிளை & குழு செயல்திறன் முகப்பு',
-      'ஒப்புதல் சங்கிலிகள் & வசூல் இலக்குகள்',
-      'கிளைகள் இணைந்த ஒருங்கிணைந்த அறிக்கைகள்',
-    ],
-  },
-  {
-    id: 'enterprise',
-    enTitle: 'Enterprise',
-    taTitle: 'பெருநிறுவனம்',
-    enBullets: [
-      'Full region, branch & department hierarchy',
-      'Multi-level maker-checker approvals',
-      'Granular RBAC & field-level scopes',
-      'Full audit governance & analytics',
-    ],
-    taBullets: [
-      'முழு மண்டலம், கிளை & துறை அமைப்பு',
-      'பல-நிலை ஒப்புதல் கட்டுப்பாடுகள்',
-      'நுண்ணிய RBAC & பதிவு வரம்புகள்',
-      'முழு தணிக்கை மற்றும் பகுப்பாய்வு',
-    ],
-  },
+  { id: 'solo', enTitle: 'Solo Lender', taTitle: 'தனிநபர் கடன் வழங்குநர்' },
+  { id: 'small', enTitle: 'Small Business', taTitle: 'சிறு வணிகம்' },
+  { id: 'medium', enTitle: 'Medium Business', taTitle: 'நடுத்தர வணிகம்' },
+  { id: 'enterprise', enTitle: 'Enterprise', taTitle: 'பெருநிறுவனம்' },
 ];
+
+const MODE_DEFAULT_MODULES = {
+  solo: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'settings'],
+  small: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'audit', 'settings'],
+  medium: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
+  enterprise: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
+};
 
 const ALL_MODULES = [
   { id: 'dashboard', en: 'Dashboard', ta: 'முகப்பு' },
@@ -93,43 +53,80 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
   const { user, organization, operatingMode, enabledModules, recordScope, approvalLimit, can, refreshWorkspace } =
     useWorkspace();
 
-  const [selectedMode, setSelectedMode] = useState(operatingMode);
-  const [selectedModules, setSelectedModules] = useState(enabledModules);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState(null);
-  const [error, setError] = useState(null);
-
-  useEffect(() => {
-    setSelectedMode(operatingMode);
-    setSelectedModules(enabledModules);
-  }, [operatingMode, enabledModules]);
-
-  const canConfigure = can('settings', 'configure');
+  const isSuperAdminUser =
+    Boolean(user?.is_super_admin) || ['super_admin', 'platform_super_admin'].includes(user?.role);
+  const isOwnerOrSuper = isSuperAdminUser || user?.role === 'business_owner';
   const canViewUsers = can('employees', 'view');
   const canCreateUsers = can('employees', 'create');
   const canUpdateUsers = can('employees', 'update');
   const canDeleteUsers = can('employees', 'delete');
-  const isAdmin = ['super_admin', 'platform_super_admin', 'business_owner'].includes(user?.role);
 
+  const [message, setMessage] = useState(null);
+  const [error, setError] = useState(null);
+
+  // Organization Profile (Business Owner / Super Admin)
+  const [orgName, setOrgName] = useState(organization?.name || '');
+  const [orgPhone, setOrgPhone] = useState(organization?.settings?.phone || '');
+  const [orgAddress, setOrgAddress] = useState(organization?.settings?.address || '');
+  const [loanPrefix, setLoanPrefix] = useState(organization?.settings?.loan_prefix || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  useEffect(() => {
+    setOrgName(organization?.name || '');
+    setOrgPhone(organization?.settings?.phone || '');
+    setOrgAddress(organization?.settings?.address || '');
+    setLoanPrefix(organization?.settings?.loan_prefix || '');
+  }, [organization]);
+
+  // Staff Directory & Role Limits
   const [staffUsers, setStaffUsers] = useState([]);
   const [roles, setRoles] = useState([]);
+  const [allRoles, setAllRoles] = useState([]);
   const [branches, setBranches] = useState([]);
+  const [limitDrafts, setLimitDrafts] = useState({});
+  const [savingRoleId, setSavingRoleId] = useState(null);
+
+  // Staff Create Form
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
   const [staffRole, setStaffRole] = useState('collection_agent');
   const [staffBranchId, setStaffBranchId] = useState('');
+  const [staffApprovalLimit, setStaffApprovalLimit] = useState('');
   const [creatingUser, setCreatingUser] = useState(false);
   const [userError, setUserError] = useState(null);
   const [provisionedCreds, setProvisionedCreds] = useState(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
-  const isSuperAdminUser = ['super_admin', 'platform_super_admin'].includes(user?.role);
+
+  // Staff Edit & Reason Modal
   const [editTargetUser, setEditTargetUser] = useState(null);
   const [editForm, setEditForm] = useState({ name: '', role_slug: '', branch_id: '', password: '' });
   const [editUserError, setEditUserError] = useState(null);
-  const [reasonModalState, setReasonModalState] = useState(null); // { mode: 'delete' | 'deactivate' | 'reactivate', user }
+  const [reasonModalState, setReasonModalState] = useState(null);
   const [reasonModalError, setReasonModalError] = useState('');
   const [userActionBusy, setUserActionBusy] = useState(false);
+
+  // Super Admin: Organizations Management & Onboarding Wizard
+  const [orgsList, setOrgsList] = useState([]);
+  const [showCreateOrg, setShowCreateOrg] = useState(false);
+  const [orgForm, setOrgForm] = useState({
+    name: '',
+    branch_name: 'Main Branch',
+    branch_code: 'MAIN-01',
+    currency: 'INR',
+    operating_mode: 'medium',
+    enabled_modules: MODE_DEFAULT_MODULES.medium,
+    owner_name: '',
+    owner_email: '',
+    owner_password: '',
+  });
+  const [creatingOrg, setCreatingOrg] = useState(false);
+  const [createOrgError, setCreateOrgError] = useState('');
+  const [onboardedCreds, setOnboardedCreds] = useState(null);
+  const [editOrgTarget, setEditOrgTarget] = useState(null);
+  const [editOrgMode, setEditOrgMode] = useState('medium');
+  const [editOrgModules, setEditOrgModules] = useState([]);
+  const [savingOrgEdit, setSavingOrgEdit] = useState(false);
 
   async function loadStaffDirectory() {
     if (!canViewUsers && !canCreateUsers) return;
@@ -137,7 +134,13 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
       const res = await apiFetch('/users');
       setStaffUsers(res.users || []);
       setRoles(res.roles || []);
+      setAllRoles(res.all_roles || res.roles || []);
       setBranches(res.branches || []);
+      const drafts = {};
+      for (const r of res.all_roles || res.roles || []) {
+        drafts[r.id] = String(r.approval_limit ?? 0);
+      }
+      setLimitDrafts(drafts);
       if (res.branches?.[0] && !staffBranchId) setStaffBranchId(String(res.branches[0].id));
       if (res.roles?.some((r) => r.slug === 'collection_agent')) {
         setStaffRole((prev) => prev || 'collection_agent');
@@ -149,9 +152,137 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
     }
   }
 
+  async function loadOrganizations() {
+    if (!isSuperAdminUser) return;
+    try {
+      const res = await apiFetch('/organizations');
+      setOrgsList(res.organizations || []);
+    } catch {
+      // Handled gracefully
+    }
+  }
+
   useEffect(() => {
     loadStaffDirectory();
   }, [canViewUsers, canCreateUsers]);
+
+  useEffect(() => {
+    loadOrganizations();
+  }, [isSuperAdminUser]);
+
+  const selectedRolePreview = useMemo(() => {
+    return roles.find((r) => r.slug === staffRole) || null;
+  }, [roles, staffRole]);
+
+  const limitConfigurableRoles = useMemo(() => {
+    return allRoles.filter((r) => ['branch_manager', 'loan_officer'].includes(r.slug));
+  }, [allRoles]);
+
+  async function handleSaveOrgProfile(e) {
+    e.preventDefault();
+    if (!organization?.id || !isOwnerOrSuper) return;
+    setSavingProfile(true);
+    setMessage(null);
+    setError(null);
+    try {
+      await apiFetch(`/organizations/${organization.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: orgName.trim(),
+          settings: {
+            phone: orgPhone.trim(),
+            address: orgAddress.trim(),
+            loan_prefix: loanPrefix.trim().toUpperCase(),
+          },
+        }),
+      });
+      await refreshWorkspace();
+      setMessage(lang === 'ta' ? 'நிறுவன விவரம் சேமிக்கப்பட்டது.' : 'Organization profile updated.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function handleSaveRoleLimit(role) {
+    setSavingRoleId(role.id);
+    setMessage(null);
+    setError(null);
+    try {
+      await apiFetch(`/roles/${role.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ approval_limit: Number(limitDrafts[role.id] || 0) }),
+      });
+      await loadStaffDirectory();
+      setMessage(
+        lang === 'ta'
+          ? `${role.name} ஒப்புதல் வரம்பு புதுப்பிக்கப்பட்டது.`
+          : `Updated approval limit for ${role.name}.`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingRoleId(null);
+    }
+  }
+
+  async function handleCreateOrganization(e) {
+    e.preventDefault();
+    setCreatingOrg(true);
+    setCreateOrgError('');
+    setOnboardedCreds(null);
+    try {
+      const res = await apiFetch('/organizations', {
+        method: 'POST',
+        body: JSON.stringify(orgForm),
+      });
+      setOnboardedCreds(res.credentials);
+      setShowCreateOrg(false);
+      setOrgForm({
+        name: '',
+        branch_name: 'Main Branch',
+        branch_code: 'MAIN-01',
+        currency: 'INR',
+        operating_mode: 'medium',
+        enabled_modules: MODE_DEFAULT_MODULES.medium,
+        owner_name: '',
+        owner_email: '',
+        owner_password: '',
+      });
+      await loadOrganizations();
+    } catch (err) {
+      setCreateOrgError(err.message);
+    } finally {
+      setCreatingOrg(false);
+    }
+  }
+
+  async function handleSaveEditOrg(e) {
+    e.preventDefault();
+    if (!editOrgTarget) return;
+    setSavingOrgEdit(true);
+    setError(null);
+    try {
+      await apiFetch(`/organizations/${editOrgTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          operating_mode: editOrgMode,
+          enabled_modules: editOrgModules,
+        }),
+      });
+      setEditOrgTarget(null);
+      await loadOrganizations();
+      if (editOrgTarget.id === organization?.id) {
+        await refreshWorkspace();
+      }
+      setMessage(lang === 'ta' ? 'நிறுவன இயக்க முறை புதுப்பிக்கப்பட்டது.' : 'Organization mode and modules updated.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingOrgEdit(false);
+    }
+  }
 
   async function handleCreateUser(e) {
     e.preventDefault();
@@ -159,46 +290,30 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
     setUserError(null);
     setProvisionedCreds(null);
     try {
+      const payload = {
+        name: staffName,
+        email: staffEmail,
+        password: staffPassword,
+        role_slug: staffRole,
+        branch_id: staffBranchId ? Number(staffBranchId) : undefined,
+      };
+      if (['branch_manager', 'loan_officer'].includes(staffRole) && staffApprovalLimit !== '') {
+        payload.approval_limit = Number(staffApprovalLimit);
+      }
       const res = await apiFetch('/users', {
         method: 'POST',
-        body: JSON.stringify({
-          name: staffName,
-          email: staffEmail,
-          password: staffPassword,
-          role_slug: staffRole,
-          branch_id: staffBranchId ? Number(staffBranchId) : undefined,
-        }),
+        body: JSON.stringify(payload),
       });
       setProvisionedCreds(res.credentials);
       setStaffName('');
       setStaffEmail('');
       setStaffPassword('');
+      setStaffApprovalLimit('');
       await loadStaffDirectory();
     } catch (err) {
       setUserError(err.message);
     } finally {
       setCreatingUser(false);
-    }
-  }
-
-  async function handleToggleUserStatus(targetUser, nextActive) {
-    setUserActionBusy(true);
-    setUserError(null);
-    try {
-      await apiFetch(`/users/${targetUser.id}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify({ is_active: nextActive }),
-      });
-      await loadStaffDirectory();
-      if (deleteTargetUser?.id === targetUser.id) {
-        setDeleteTargetUser(null);
-        setDeleteUserError(null);
-        setDeleteUserConflict(false);
-      }
-    } catch (err) {
-      setUserError(err.message);
-    } finally {
-      setUserActionBusy(false);
     }
   }
 
@@ -257,44 +372,9 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
     }
   }
 
-  function toggleModule(modId) {
-    if (!canConfigure || modId === 'settings') return;
-    setSelectedModules((prev) =>
-      prev.includes(modId) ? prev.filter((m) => m !== modId) : [...prev, modId]
-    );
-  }
-
-  async function handleSave(e) {
-    e.preventDefault();
-    if (!canConfigure) return;
-    setSaving(true);
-    setMessage(null);
-    setError(null);
-    try {
-      await apiFetch('/me/workspace/settings', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          operating_mode: selectedMode,
-          enabled_modules: selectedModules,
-          reason: `Updated workspace mode to ${selectedMode} from settings UI`,
-        }),
-      });
-      await refreshWorkspace();
-      setMessage(
-        lang === 'ta'
-          ? 'பணியிட அமைப்புகள் சேமிக்கப்பட்டன. பழைய தரவுகள் எதுவும் நீக்கப்படவில்லை.'
-          : 'Workspace settings saved. All historical data has been preserved.'
-      );
-    } catch (err) {
-      setError(err.status === 403 ? 'Access denied: missing settings:configure permission' : err.message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
   return (
     <div className="stack stack-gap-5">
-      {!canConfigure && (
+      {!isOwnerOrSuper && (
         <div className="row row-end">
           <span className="pill-meta">
             <Lock size={12} /> {lang === 'ta' ? 'படிக்க மட்டும்' : 'Read-only'}
@@ -302,42 +382,12 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
         </div>
       )}
 
-      {/* Organization & Access Summary */}
-      <div className="grid-12" style={{ gap: 'var(--space-4)' }}>
-        <div className="col-3 stat-tile">
-          <span className="stat-tile-label">{lang === 'ta' ? 'நிறுவனம்' : 'Organization'}</span>
-          <span className="stat-tile-value text-md">{organization?.name}</span>
-        </div>
-        <div className="col-3 stat-tile">
-          <span className="stat-tile-label">{lang === 'ta' ? 'நாணயம்' : 'Currency'}</span>
-          <span className="stat-tile-value text-md">{organization?.currency || 'INR'} (₹)</span>
-        </div>
-        <div className="col-3 stat-tile">
-          <span className="stat-tile-label">{lang === 'ta' ? 'பதிவு வரம்பு' : 'Record Scope'}</span>
-          <span className="stat-tile-value text-md" style={{ textTransform: 'uppercase' }}>{recordScope}</span>
-        </div>
-        <div className="col-3 stat-tile">
-          <span className="stat-tile-label">{lang === 'ta' ? 'ஒப்புதல் வரம்பு' : 'Approval Limit'}</span>
-          <span className="stat-tile-value text-md">{formatINR(approvalLimit)}</span>
-        </div>
-      </div>
-
-      <div className="alert alert-info">
-        <Info size={18} />
-        <span className="tamil-text">
-          {lang === 'ta'
-            ? 'குறிப்பு: இயக்க முறை அல்லது பகுதிகளை மாற்றுவது வழிசெலுத்தலை மட்டுமே மாற்றும்; பழைய கடன், வாடிக்கையாளர் மற்றும் வசூல் தரவுகள் பாதுகாக்கப்படும்.'
-            : 'Note: Changing operating mode or toggling modules only updates workspace configuration and preserves all historical customers, loans, payments, and audit records.'}
-        </span>
-      </div>
-
       {message && (
         <div className="alert alert-success">
           <CheckCircle2 size={18} />
-          <span className="tamil-text">{message}</span>
+          <span>{message}</span>
         </div>
       )}
-
       {error && (
         <div className="alert alert-danger">
           <AlertTriangle size={18} />
@@ -345,239 +395,420 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
         </div>
       )}
 
-      <form onSubmit={handleSave} className="stack stack-gap-5">
-        {/* Operating Mode Selection */}
-        <div className="card">
-          <div className="card-header">
-            <h3 className="card-title">
-              {lang === 'ta' ? 'இயக்க முறை (Operating Mode)' : 'Operating Mode Preset'}
-            </h3>
-            <span className="pill-meta pill-meta-primary" style={{ textTransform: 'uppercase' }}>{selectedMode}</span>
+      {/* 1. Active Plan Summary (Read-Only) */}
+      <div className="card">
+        <div className="row row-between row-wrap row-gap-3" style={{ marginBottom: 12 }}>
+          <div>
+            <div className="text-xs muted" style={{ textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              {lang === 'ta' ? 'செயலில் உள்ள திட்ட சுருக்கம்' : 'Active Plan Summary'}
+            </div>
+            <div className="row row-gap-2 row-wrap" style={{ marginTop: 4 }}>
+              <span className="text-xl font-semibold">{organization?.name}</span>
+              <span className="pill-meta pill-meta-primary" style={{ textTransform: 'uppercase' }}>
+                {operatingMode}
+              </span>
+              <span className="chip">{organization?.currency || 'INR'} (₹)</span>
+              <span className="chip">
+                {enabledModules.length} {lang === 'ta' ? 'தொகுதிகள்' : 'modules enabled'}
+              </span>
+            </div>
           </div>
-          <div className="grid-12" style={{ gap: 12 }}>
-            {OPERATING_MODES.map((m) => {
-              const active = selectedMode === m.id;
-              return (
-                <button
-                  type="button"
-                  key={m.id}
-                  disabled={!canConfigure}
-                  className={`col-3 card card-interactive ${active ? 'active-mode' : ''}`}
-                  onClick={() => setSelectedMode(m.id)}
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'flex-start',
-                    alignItems: 'stretch',
-                    textAlign: 'left',
-                    color: 'var(--text-primary)',
-                    fontFamily: 'inherit',
-                    borderColor: active ? 'var(--primary)' : 'var(--border)',
-                    background: active ? 'var(--bg-elevated)' : 'var(--bg-card)',
-                    cursor: canConfigure ? 'pointer' : 'not-allowed',
-                    opacity: canConfigure ? 1 : 0.7,
-                  }}
-                >
-                  <div className="row row-between" style={{ marginBottom: 10, width: '100%' }}>
-                    <span className="font-semibold text-md tamil-text" style={{ color: 'var(--text-primary)' }}>
-                      {lang === 'ta' ? m.taTitle : m.enTitle}
-                    </span>
-                    {active && <ShieldCheck size={16} style={{ color: 'var(--primary)' }} />}
-                  </div>
-                  <ul
-                    className="tamil-text"
-                    style={{
-                      margin: 0,
-                      paddingLeft: 18,
-                      fontSize: 'var(--fs-sm)',
-                      color: 'var(--text-muted)',
-                      lineHeight: 1.6,
-                      listStyle: 'disc',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 3,
-                    }}
-                  >
-                    {(lang === 'ta' ? m.taBullets : m.enBullets).map((point, idx) => (
-                      <li key={idx}>{point}</li>
-                    ))}
-                  </ul>
-                </button>
-              );
-            })}
+          <div className="row row-gap-4 text-sm">
+            <div>
+              <span className="muted">{lang === 'ta' ? 'வரம்பு:' : 'Scope:'} </span>
+              <strong style={{ textTransform: 'uppercase' }}>{recordScope}</strong>
+            </div>
+            <div>
+              <span className="muted">{lang === 'ta' ? 'ஒப்புதல்:' : 'Approval Limit:'} </span>
+              <strong className="tabular">{formatINR(approvalLimit)}</strong>
+            </div>
           </div>
         </div>
-
-        {/* Enabled Modules */}
-        <div className="card">
-          <div className="card-header">
-            <h3 className="card-title">
-              {lang === 'ta' ? 'செயலில் உள்ள பகுதிகள் (Enabled Modules)' : 'Enabled Modules'}
-            </h3>
-            <span className="pill-meta">{selectedModules.length} / {ALL_MODULES.length}</span>
-          </div>
-          <div className="grid-12" style={{ gap: 10 }}>
-            {ALL_MODULES.map((mod) => {
-              const checked = selectedModules.includes(mod.id);
-              const locked = mod.id === 'settings' || !canConfigure;
-              return (
-                <label
-                  key={mod.id}
-                  className={`col-3 checkbox-row ${checked ? 'checked' : ''}`}
-                  style={{ cursor: locked ? 'not-allowed' : 'pointer' }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={locked}
-                    onChange={() => toggleModule(mod.id)}
-                  />
-                  <span className="tamil-text text-sm font-medium">
-                    {lang === 'ta' ? mod.ta : mod.en}
-                  </span>
-                  {mod.id === 'settings' && <Lock size={12} style={{ color: 'var(--text-muted)', marginLeft: 'auto' }} />}
-                </label>
-              );
-            })}
-          </div>
+        <div className="row row-gap-2 row-wrap" style={{ marginBottom: 10 }}>
+          {enabledModules.map((modId) => {
+            const mod = ALL_MODULES.find((m) => m.id === modId);
+            return (
+              <span key={modId} className="chip" style={{ fontSize: 11 }}>
+                {mod ? (lang === 'ta' ? mod.ta : mod.en) : modId}
+              </span>
+            );
+          })}
         </div>
+        <div className="text-xs muted row row-gap-2">
+          <Info size={13} />
+          <span className="tamil-text">
+            {lang === 'ta'
+              ? 'இயக்க முறை அல்லது தொகுதிகளை மேம்படுத்த Platform Super Admin-ஐ தொடர்பு கொள்ளவும்.'
+              : 'Contact Platform Super Admin to upgrade operating mode or enabled modules.'}
+          </span>
+        </div>
+      </div>
 
-        {canConfigure ? (
-          <div className="row row-end">
-            <button type="submit" className="btn btn-primary" disabled={saving}>
-              <ShieldCheck size={16} />
-              {saving
-                ? lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...'
-                : lang === 'ta' ? 'அமைப்புகளை சேமி' : 'Save Workspace Settings'}
-            </button>
-          </div>
-        ) : (
-          <div className="alert alert-info">
-            <Lock size={18} />
-            <span className="tamil-text">
-              {lang === 'ta'
-                ? 'இந்த அமைப்புகளை மாற்ற உங்களுக்கு அனுமதி இல்லை (படிக்க மட்டும்).'
-                : 'Read-only view: you do not have settings:configure permission.'}
-            </span>
-          </div>
-        )}
-      </form>
-
-      {canCreateUsers && (
+      {/* 2. Super Admin Only: Organizations & Business Owner Provisioning */}
+      {isSuperAdminUser && (
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <UserPlus size={16} />
-                {lang === 'ta' ? 'புதிய ஊழியர் கணக்கு உருவாக்கு' : 'Create User / Staff Account'}
-              </h3>
-              <div className="card-subtitle tamil-text">
+              <h2 className="card-title tamil-text">
+                <Building2 size={18} style={{ color: 'var(--primary)' }} />
+                {lang === 'ta' ? 'நிறுவனங்கள் & வணிக நிர்வாகிகள் (Super Admin)' : 'Organizations & Business Admins'}
+              </h2>
+              <p className="card-subtitle tamil-text">
                 {lang === 'ta'
-                  ? 'நிர்வாகிகள் மட்டுமே ஊழியர்களுக்கான உள்நுழைவு கணக்குகளை உருவாக்க முடியும்.'
-                  : 'Admin-provisioned accounts: create login credentials and assign role & branch.'}
-              </div>
+                  ? 'புதிய கடன் நிறுவனங்களை உருவாக்கி அவற்றின் இயக்க முறை மற்றும் தொகுதிகளை நிர்வகிக்கவும்.'
+                  : 'Onboard new lending organizations and configure their operating mode and enabled modules.'}
+              </p>
             </div>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowCreateOrg(true)}>
+              <Plus size={15} />
+              {lang === 'ta' ? 'புதிய நிறுவனம் உருவாக்கு' : 'Create Organization & Business Admin'}
+            </button>
           </div>
 
-          {userError && (
-            <div className="alert alert-danger" style={{ marginBottom: 14 }}>
-              <AlertTriangle size={16} />
-              <span>{userError}</span>
-            </div>
-          )}
-
-          {provisionedCreds && (
-            <div className="callout" style={{ marginBottom: 16 }}>
-              <div className="row row-between" style={{ marginBottom: 6 }}>
-                <strong style={{ color: 'var(--success)' }}>
-                  {lang === 'ta' ? 'கணக்கு உருவாக்கப்பட்டது (ஒரு முறை மட்டும் காட்டப்படும்)' : 'Account Provisioned (Share Once)'}
+          {onboardedCreds && (
+            <div className="alert alert-success" style={{ marginBottom: 14, flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+              <div className="row row-between" style={{ width: '100%' }}>
+                <strong>
+                  {lang === 'ta' ? 'நிறுவனம் & வணிக உரிமையாளர் உருவாக்கப்பட்டது!' : 'Organization & Business Admin Created'}
                 </strong>
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  className="btn btn-secondary btn-xs"
                   onClick={() => {
                     navigator.clipboard.writeText(
-                      `Email: ${provisionedCreds.email}\nPassword: ${provisionedCreds.initial_password}\nRole: ${provisionedCreds.role}\nBranch: ${provisionedCreds.branch}`
+                      `Organization: ${onboardedCreds.organization}\nEmail: ${onboardedCreds.email}\nPassword: ${onboardedCreds.initial_password}`
                     );
-                    setCopiedCreds(true);
-                    setTimeout(() => setCopiedCreds(false), 2000);
                   }}
                 >
-                  {copiedCreds ? <Check size={13} /> : <Copy size={13} />}
-                  {copiedCreds ? 'Copied' : 'Copy'}
+                  <Copy size={12} /> Copy
                 </button>
               </div>
               <div className="text-sm tabular">
-                Login ID: <strong>{provisionedCreds.email}</strong> • Initial Password: <strong>{provisionedCreds.initial_password}</strong> • Role: <strong>{provisionedCreds.role}</strong> ({provisionedCreds.branch})
+                Org: <strong>{onboardedCreds.organization}</strong> • Login: <strong>{onboardedCreds.email}</strong> • Password: <strong>{onboardedCreds.initial_password}</strong>
               </div>
             </div>
           )}
 
-          <form onSubmit={handleCreateUser}>
+          <div className="table-wrap" style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{lang === 'ta' ? 'நிறுவனம்' : 'Organization'}</th>
+                  <th>{lang === 'ta' ? 'இயக்க முறை' : 'Mode'}</th>
+                  <th>{lang === 'ta' ? 'தொகுதிகள்' : 'Modules'}</th>
+                  <th>{lang === 'ta' ? 'கிளைகள் / பயனர்கள்' : 'Branches / Users'}</th>
+                  <th>{lang === 'ta' ? 'செயல்கள்' : 'Actions'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orgsList.map((org) => (
+                  <tr key={org.id}>
+                    <td>
+                      <div className="cell-strong">{org.name}</div>
+                      <div className="cell-sub">{org.slug} • {org.currency}</div>
+                    </td>
+                    <td>
+                      <span className="pill-meta pill-meta-primary" style={{ textTransform: 'uppercase' }}>
+                        {org.operating_mode}
+                      </span>
+                    </td>
+                    <td className="text-sm">{Array.isArray(org.enabled_modules) ? org.enabled_modules.length : 0} active</td>
+                    <td className="text-sm tabular">{org.branch_count || 0} / {org.user_count || 0}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-secondary"
+                        onClick={() => {
+                          setEditOrgTarget(org);
+                          setEditOrgMode(org.operating_mode);
+                          setEditOrgModules(
+                            Array.isArray(org.enabled_modules)
+                              ? org.enabled_modules
+                              : MODE_DEFAULT_MODULES[org.operating_mode] || []
+                          );
+                        }}
+                      >
+                        <Pencil size={13} />
+                        {lang === 'ta' ? 'முறை / தொகுதி திருத்து' : 'Edit Mode & Modules'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Organization Profile (Business Owner & Super Admin) */}
+      {isOwnerOrSuper && (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title tamil-text">
+                <Settings size={18} style={{ color: 'var(--primary)' }} />
+                {lang === 'ta' ? 'நிறுவன சுயவிவரம்' : 'Organization Profile'}
+              </h2>
+              <p className="card-subtitle tamil-text">
+                {lang === 'ta'
+                  ? 'நிறுவனத்தின் பெயர், தொடர்பு எண், முகவரி மற்றும் ரசீது முன்னொட்டைப் புதுப்பிக்கவும்.'
+                  : 'Update company display name, contact phone, address, and loan/receipt prefix.'}
+              </p>
+            </div>
+          </div>
+          <form onSubmit={handleSaveOrgProfile}>
             <div className="grid-12" style={{ gap: 12 }}>
-              <div className="col-4 form-group">
-                <label className="form-label">{lang === 'ta' ? 'முழு பெயர் *' : 'Full Name *'}</label>
-                <input
-                  className="input"
-                  value={staffName}
-                  onChange={(e) => setStaffName(e.target.value)}
-                  placeholder="Karthik S"
-                  required
-                />
-              </div>
-              <div className="col-4 form-group">
-                <label className="form-label">{lang === 'ta' ? 'மின்னஞ்சல் / உள்நுழைவு ID *' : 'Email / Login ID *'}</label>
-                <input
-                  type="email"
-                  className="input"
-                  value={staffEmail}
-                  onChange={(e) => setStaffEmail(e.target.value)}
-                  placeholder="agent@kaveri.in"
-                  required
-                />
-              </div>
-              <div className="col-4 form-group">
-                <label className="form-label">{lang === 'ta' ? 'ஆரம்ப கடவுச்சொல் *' : 'Initial Password *'}</label>
-                <input
-                  type="password"
-                  className="input"
-                  value={staffPassword}
-                  onChange={(e) => setStaffPassword(e.target.value)}
-                  placeholder="Min 6 characters"
-                  minLength={6}
-                  required
-                />
+              <div className="col-6 form-group">
+                <label className="form-label">{lang === 'ta' ? 'நிறுவனத்தின் பெயர் *' : 'Company Display Name *'}</label>
+                <input className="input" required value={orgName} onChange={(e) => setOrgName(e.target.value)} />
               </div>
               <div className="col-6 form-group">
-                <label className="form-label">{lang === 'ta' ? 'பங்கு (Role) *' : 'Role *'}</label>
-                <select className="select" value={staffRole} onChange={(e) => setStaffRole(e.target.value)}>
-                  {roles.map((r) => (
-                    <option key={r.slug} value={r.slug}>
-                      {r.name} ({r.record_scope})
-                    </option>
-                  ))}
-                </select>
+                <label className="form-label">{lang === 'ta' ? 'தொடர்பு தொலைபேசி' : 'Contact Phone'}</label>
+                <input className="input" value={orgPhone} onChange={(e) => setOrgPhone(e.target.value)} placeholder="+91 98400 00000" />
               </div>
-              <div className="col-6 form-group">
-                <label className="form-label">{lang === 'ta' ? 'கிளை (Branch)' : 'Branch'}</label>
-                <select className="select" value={staffBranchId} onChange={(e) => setStaffBranchId(e.target.value)}>
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.code})
-                    </option>
-                  ))}
-                </select>
+              <div className="col-8 form-group">
+                <label className="form-label">{lang === 'ta' ? 'முகவரி' : 'Registered Address'}</label>
+                <input className="input" value={orgAddress} onChange={(e) => setOrgAddress(e.target.value)} placeholder="Anna Salai, Chennai" />
+              </div>
+              <div className="col-4 form-group">
+                <label className="form-label">{lang === 'ta' ? 'கடன் / ரசீது முன்னொட்டு' : 'Loan / Receipt Prefix'}</label>
+                <input className="input" value={loanPrefix} onChange={(e) => setLoanPrefix(e.target.value)} placeholder="KAV-LN" />
               </div>
             </div>
             <div className="row row-end">
-              <button type="submit" className="btn btn-primary" disabled={creatingUser}>
-                <UserPlus size={15} />
-                {creatingUser
-                  ? lang === 'ta' ? 'உருவாக்குகிறது...' : 'Creating...'
-                  : lang === 'ta' ? 'பயனர் கணக்கு உருவாக்கு' : 'Create User Account'}
+              <button type="submit" className="btn btn-primary" disabled={savingProfile}>
+                {savingProfile ? (lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...') : (lang === 'ta' ? 'விவரத்தை சேமி' : 'Save Profile')}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* 4. Role Approval Limits (Business Owner & Super Admin) */}
+      {isOwnerOrSuper && limitConfigurableRoles.length > 0 && (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title tamil-text">
+                <ShieldCheck size={18} style={{ color: 'var(--primary)' }} />
+                {lang === 'ta' ? 'பங்கு ஒப்புதல் வரம்புகள்' : 'Role Approval Limits'}
+              </h2>
+              <p className="card-subtitle tamil-text">
+                {lang === 'ta'
+                  ? 'கிளை மேலாளர் மற்றும் கடன் அதிகாரிகளுக்கான அதிகபட்ச கடன் ஒப்புதல் வரம்பை அமைக்கவும்.'
+                  : 'Configure maximum loan principal approval limits for Branch Managers and Loan Officers.'}
+              </p>
+            </div>
+          </div>
+          <div className="table-wrap" style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{lang === 'ta' ? 'பங்கு' : 'Role'}</th>
+                  <th>{lang === 'ta' ? 'பதிவு வரம்பு' : 'Record Scope'}</th>
+                  <th>{lang === 'ta' ? 'ஒப்புதல் வரம்பு (₹)' : 'Approval Limit (₹)'}</th>
+                  <th>{lang === 'ta' ? 'செயல்' : 'Action'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {limitConfigurableRoles.map((r) => (
+                  <tr key={r.id}>
+                    <td className="cell-strong">{r.name}</td>
+                    <td>
+                      <span className="pill-meta" style={{ textTransform: 'uppercase' }}>{r.record_scope}</span>
+                    </td>
+                    <td style={{ maxWidth: 200 }}>
+                      <input
+                        type="number"
+                        min={0}
+                        className="input"
+                        value={limitDrafts[r.id] ?? String(r.approval_limit ?? 0)}
+                        onChange={(e) => setLimitDrafts({ ...limitDrafts, [r.id]: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        disabled={savingRoleId === r.id}
+                        onClick={() => handleSaveRoleLimit(r)}
+                      >
+                        {savingRoleId === r.id ? '...' : (lang === 'ta' ? 'சேமி' : 'Update')}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 5. Staff Provisioning & Directory */}
+      {(canCreateUsers || canViewUsers) && (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title tamil-text">
+                <UserPlus size={18} style={{ color: 'var(--primary)' }} />
+                {lang === 'ta' ? 'பணியாளர் கணக்குகள் & குழுக்கள்' : 'Staff Accounts & Provisioning'}
+              </h2>
+              <p className="card-subtitle tamil-text">
+                {lang === 'ta'
+                  ? 'புதிய பணியாளர்களைச் சேர்த்து, அவர்களின் கிளை மற்றும் பங்கு அணுகலை நிர்வகிக்கவும்.'
+                  : 'Create staff accounts, assign branches, and manage active/deactivated status.'}
+              </p>
+            </div>
+          </div>
+
+          {canCreateUsers && (
+            <>
+              {userError && (
+                <div className="alert alert-danger" style={{ marginBottom: 12 }}>
+                  <AlertTriangle size={16} />
+                  <span>{userError}</span>
+                </div>
+              )}
+
+              {provisionedCreds && (
+                <div className="alert alert-success" style={{ marginBottom: 14, flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+                  <div className="row row-between" style={{ width: '100%' }}>
+                    <strong>
+                      {lang === 'ta'
+                        ? 'பணியாளர் கணக்கு உருவாக்கப்பட்டது!'
+                        : 'Staff Account Created — Share these credentials'}
+                    </strong>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        navigator.clipboard.writeText(
+                          `Email: ${provisionedCreds.email}\nPassword: ${provisionedCreds.initial_password}\nRole: ${provisionedCreds.role}\nBranch: ${provisionedCreds.branch}`
+                        );
+                        setCopiedCreds(true);
+                        setTimeout(() => setCopiedCreds(false), 2000);
+                      }}
+                    >
+                      {copiedCreds ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedCreds ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <div className="text-sm tabular">
+                    Login ID: <strong>{provisionedCreds.email}</strong> • Initial Password: <strong>{provisionedCreds.initial_password}</strong> • Role: <strong>{provisionedCreds.role}</strong> ({provisionedCreds.branch})
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleCreateUser}>
+                <div className="grid-12" style={{ gap: 12 }}>
+                  <div className="col-4 form-group">
+                    <label className="form-label">{lang === 'ta' ? 'முழு பெயர் *' : 'Full Name *'}</label>
+                    <input
+                      className="input"
+                      value={staffName}
+                      onChange={(e) => setStaffName(e.target.value)}
+                      placeholder="Karthik S"
+                      required
+                    />
+                  </div>
+                  <div className="col-4 form-group">
+                    <label className="form-label">{lang === 'ta' ? 'மின்னஞ்சல் / உள்நுழைவு ID *' : 'Email / Login ID *'}</label>
+                    <input
+                      type="email"
+                      className="input"
+                      value={staffEmail}
+                      onChange={(e) => setStaffEmail(e.target.value)}
+                      placeholder="agent@kaveri.in"
+                      required
+                    />
+                  </div>
+                  <div className="col-4 form-group">
+                    <label className="form-label">{lang === 'ta' ? 'ஆரம்ப கடவுச்சொல் *' : 'Initial Password *'}</label>
+                    <input
+                      type="password"
+                      className="input"
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="Min 6 characters"
+                      minLength={6}
+                      required
+                    />
+                  </div>
+                  <div className="col-4 form-group">
+                    <label className="form-label">{lang === 'ta' ? 'பங்கு (Role) *' : 'Role *'}</label>
+                    <select className="select" value={staffRole} onChange={(e) => setStaffRole(e.target.value)}>
+                      {roles.map((r) => (
+                        <option key={r.slug} value={r.slug}>
+                          {r.name} ({r.record_scope})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="col-4 form-group">
+                    <label className="form-label">{lang === 'ta' ? 'கிளை (Branch)' : 'Assigned Branch'}</label>
+                    <select className="select" value={staffBranchId} onChange={(e) => setStaffBranchId(e.target.value)}>
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {['branch_manager', 'loan_officer'].includes(staffRole) && (
+                    <div className="col-4 form-group">
+                      <label className="form-label">
+                        {lang === 'ta' ? 'ஒப்புதல் வரம்பு (விருப்பம், ₹)' : 'Approval Limit Override (₹, optional)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        className="input"
+                        placeholder={String(selectedRolePreview?.approval_limit ?? 0)}
+                        value={staffApprovalLimit}
+                        onChange={(e) => setStaffApprovalLimit(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Read-only preview of what modules/scope this role can access */}
+                {selectedRolePreview && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      marginBottom: 14,
+                      borderRadius: 'var(--radius)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-elevated)',
+                    }}
+                  >
+                    <div className="text-xs muted" style={{ marginBottom: 6 }}>
+                      {lang === 'ta' ? 'பங்கு அணுகல் முன்னோட்டம்:' : 'Role Access Preview:'}{' '}
+                      <strong style={{ color: 'var(--text-primary)', textTransform: 'uppercase' }}>
+                        {selectedRolePreview.record_scope} scope
+                      </strong>
+                    </div>
+                    <div className="row row-wrap" style={{ gap: 5 }}>
+                      {(selectedRolePreview.modules || []).map((m) => (
+                        <span key={m} className="chip" style={{ fontSize: 11, padding: '2px 8px' }}>
+                          {m}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="row row-end">
+                  <button type="submit" className="btn btn-primary" disabled={creatingUser}>
+                    <UserPlus size={15} />
+                    {creatingUser
+                      ? lang === 'ta' ? 'உருவாக்குகிறது...' : 'Creating...'
+                      : lang === 'ta' ? 'பயனர் கணக்கு உருவாக்கு' : 'Create User Account'}
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
 
           {staffUsers.length > 0 && (
             <div style={{ marginTop: 24, paddingTop: 20, borderTop: '1px solid var(--border-inner)' }}>
@@ -594,7 +825,7 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
                       <th>{lang === 'ta' ? 'பங்கு' : 'Role'}</th>
                       <th>{lang === 'ta' ? 'கிளை' : 'Branch'}</th>
                       <th>{lang === 'ta' ? 'நிலை' : 'Status'}</th>
-                      {isAdmin && <th>{lang === 'ta' ? 'செயல்கள்' : 'Actions'}</th>}
+                      {isOwnerOrSuper && <th>{lang === 'ta' ? 'செயல்கள்' : 'Actions'}</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -618,7 +849,7 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
                               {active ? (lang === 'ta' ? 'செயலில்' : 'Active') : (lang === 'ta' ? 'முடக்கப்பட்டது' : 'Deactivated')}
                             </span>
                           </td>
-                          {isAdmin && (
+                          {isOwnerOrSuper && (
                             <td>
                               {isSelf ? (
                                 <span className="pill-meta">{lang === 'ta' ? 'நீங்கள்' : 'You'}</span>
@@ -702,6 +933,218 @@ export default function WorkspaceSettingsView({ lang = 'en' }) {
         </div>
       )}
 
+      {/* Super Admin: Create Organization & Business Admin Modal */}
+      {showCreateOrg && isSuperAdminUser && (
+        <div className="modal-backdrop" onClick={() => setShowCreateOrg(false)}>
+          <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title tamil-text">
+                  {lang === 'ta' ? 'புதிய நிறுவனம் & வணிக நிர்வாகி' : 'Create Organization & Business Admin'}
+                </h2>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setShowCreateOrg(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateOrganization}>
+              {createOrgError && (
+                <div className="alert alert-danger" style={{ marginBottom: 12 }}>
+                  <AlertTriangle size={16} />
+                  <span>{createOrgError}</span>
+                </div>
+              )}
+              <div className="grid-12" style={{ gap: 12, marginBottom: 14 }}>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'நிறுவனத்தின் பெயர் *' : 'Organization Name *'}</label>
+                  <input
+                    className="input"
+                    required
+                    value={orgForm.name}
+                    onChange={(e) => setOrgForm({ ...orgForm, name: e.target.value })}
+                    placeholder="Cauvery Capital Pvt Ltd"
+                  />
+                </div>
+                <div className="col-4 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'முதன்மை கிளை *' : 'Primary Branch Name *'}</label>
+                  <input
+                    className="input"
+                    required
+                    value={orgForm.branch_name}
+                    onChange={(e) => setOrgForm({ ...orgForm, branch_name: e.target.value })}
+                  />
+                </div>
+                <div className="col-2 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'குறியீடு *' : 'Code *'}</label>
+                  <input
+                    className="input"
+                    required
+                    value={orgForm.branch_code}
+                    onChange={(e) => setOrgForm({ ...orgForm, branch_code: e.target.value })}
+                  />
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'இயக்க முறை' : 'Operating Mode Preset'}</label>
+                  <select
+                    className="select"
+                    value={orgForm.operating_mode}
+                    onChange={(e) => {
+                      const mode = e.target.value;
+                      setOrgForm({
+                        ...orgForm,
+                        operating_mode: mode,
+                        enabled_modules: MODE_DEFAULT_MODULES[mode] || MODE_DEFAULT_MODULES.medium,
+                      });
+                    }}
+                  >
+                    {OPERATING_MODES.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {lang === 'ta' ? m.taTitle : m.enTitle}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'நாணயம்' : 'Currency'}</label>
+                  <input className="input" value={orgForm.currency} onChange={(e) => setOrgForm({ ...orgForm, currency: e.target.value })} />
+                </div>
+                <div className="col-12 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'செயல்படுத்தப்பட்ட தொகுதிகள்' : 'Enabled Modules'}</label>
+                  <div className="row row-wrap" style={{ gap: 8 }}>
+                    {ALL_MODULES.map((m) => {
+                      const checked = orgForm.enabled_modules.includes(m.id);
+                      return (
+                        <label key={m.id} className="chip" style={{ cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={m.id === 'settings'}
+                            onChange={() => {
+                              const next = checked
+                                ? orgForm.enabled_modules.filter((id) => id !== m.id)
+                                : [...orgForm.enabled_modules, m.id];
+                              setOrgForm({ ...orgForm, enabled_modules: next });
+                            }}
+                          />
+                          <span>{lang === 'ta' ? m.ta : m.en}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="col-4 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'உரிமையாளர் பெயர் *' : 'Business Owner Name *'}</label>
+                  <input
+                    className="input"
+                    required
+                    value={orgForm.owner_name}
+                    onChange={(e) => setOrgForm({ ...orgForm, owner_name: e.target.value })}
+                  />
+                </div>
+                <div className="col-4 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'உரிமையாளர் மின்னஞ்சல் *' : 'Owner Email *'}</label>
+                  <input
+                    type="email"
+                    className="input"
+                    required
+                    value={orgForm.owner_email}
+                    onChange={(e) => setOrgForm({ ...orgForm, owner_email: e.target.value })}
+                  />
+                </div>
+                <div className="col-4 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'ஆரம்ப கடவுச்சொல் *' : 'Initial Password *'}</label>
+                  <input
+                    type="password"
+                    className="input"
+                    required
+                    minLength={6}
+                    value={orgForm.owner_password}
+                    onChange={(e) => setOrgForm({ ...orgForm, owner_password: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setShowCreateOrg(false)}>
+                  {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={creatingOrg}>
+                  {creatingOrg ? (lang === 'ta' ? 'உருவாக்குகிறது...' : 'Creating...') : (lang === 'ta' ? 'நிறுவனம் உருவாக்கு' : 'Create Organization')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin: Edit Org Mode & Modules Modal */}
+      {editOrgTarget && isSuperAdminUser && (
+        <div className="modal-backdrop" onClick={() => setEditOrgTarget(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title">{lang === 'ta' ? 'இயக்க முறை & தொகுதிகள்' : 'Edit Mode & Modules'}</h2>
+                <div className="modal-subtitle">{editOrgTarget.name}</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setEditOrgTarget(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditOrg}>
+              <div className="form-group" style={{ marginBottom: 12 }}>
+                <label className="form-label">{lang === 'ta' ? 'இயக்க முறை' : 'Operating Mode'}</label>
+                <select
+                  className="select"
+                  value={editOrgMode}
+                  onChange={(e) => {
+                    const mode = e.target.value;
+                    setEditOrgMode(mode);
+                    setEditOrgModules(MODE_DEFAULT_MODULES[mode] || MODE_DEFAULT_MODULES.medium);
+                  }}
+                >
+                  {OPERATING_MODES.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {lang === 'ta' ? m.taTitle : m.enTitle}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group" style={{ marginBottom: 16 }}>
+                <label className="form-label">{lang === 'ta' ? 'செயல்படுத்தப்பட்ட தொகுதிகள்' : 'Enabled Modules'}</label>
+                <div className="row row-wrap" style={{ gap: 8 }}>
+                  {ALL_MODULES.map((m) => {
+                    const checked = editOrgModules.includes(m.id);
+                    return (
+                      <label key={m.id} className="chip" style={{ cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={m.id === 'settings'}
+                          onChange={() => {
+                            setEditOrgModules(
+                              checked ? editOrgModules.filter((id) => id !== m.id) : [...editOrgModules, m.id]
+                            );
+                          }}
+                        />
+                        <span>{lang === 'ta' ? m.ta : m.en}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setEditOrgTarget(null)}>
+                  {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingOrgEdit}>
+                  {savingOrgEdit ? (lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...') : (lang === 'ta' ? 'சேமி' : 'Save Changes')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Staff Modal */}
       {editTargetUser && (
         <div className="modal-backdrop" onClick={() => setEditTargetUser(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>

@@ -652,4 +652,92 @@ describe('Phase 2 — Loan Products, Pipeline & Customer 360', () => {
     assert.equal(userUpdLog.changes.name.before, 'Field Agent');
     assert.equal(userUpdLog.changes.name.after, 'Updated Field Agent');
   });
+
+  it('supports Super Admin atomic organization onboarding and Business Owner profile/approval-limit settings', async () => {
+    const org = await createOrgWithUsers('SuperAdmin Source');
+    const pool = await getPool();
+    const hash = await bcrypt.hash('Password@123', 10);
+    const superUser = (
+      await pool.query(
+        `INSERT INTO users (organization_id, branch_id, name, email, password_hash, role, branch_name)
+         VALUES ($1, $2, 'Platform Super Admin', $3, $4, 'platform_super_admin', 'Main Branch') RETURNING *`,
+        [org.orgId, org.branchId, `super.${Date.now()}@financepro.in`, hash]
+      )
+    ).rows[0];
+    const rolesRes = await pool.query(`SELECT id FROM roles WHERE organization_id = $1 AND slug = 'business_owner' LIMIT 1`, [
+      org.orgId,
+    ]);
+    await pool.query(`INSERT INTO user_roles (organization_id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, [
+      org.orgId,
+      superUser.id,
+      rolesRes.rows[0].id,
+      org.branchId,
+    ]);
+    const superToken = signToken(superUser);
+
+    // Business owner cannot create a new organization -> 403
+    const ownerCreateOrg = await api('/api/organizations', {
+      method: 'POST',
+      token: org.owner.token,
+      body: {
+        name: 'Blocked Org',
+        owner_name: 'Owner',
+        owner_email: `blocked.${Date.now()}@org.in`,
+        owner_password: 'Password@123',
+      },
+    });
+    assert.equal(ownerCreateOrg.status, 403);
+
+    // Super admin creates a new organization + branch + business_owner atomically -> 201
+    const newOwnerEmail = `owner.${Date.now()}@cauvery.in`;
+    const createOrgRes = await api('/api/organizations', {
+      method: 'POST',
+      token: superToken,
+      body: {
+        name: 'Cauvery Capital',
+        branch_name: 'Trichy Main',
+        branch_code: 'TRY-01',
+        currency: 'INR',
+        operating_mode: 'small',
+        owner_name: 'Cauvery Owner',
+        owner_email: newOwnerEmail,
+        owner_password: 'Password@123',
+      },
+    });
+    assert.equal(createOrgRes.status, 201);
+    const newOrgId = createOrgRes.data.organization.id;
+
+    // Newly provisioned business owner can log in immediately
+    const newOwnerLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: newOwnerEmail, password: 'Password@123' },
+    });
+    assert.equal(newOwnerLogin.status, 200);
+    const newOwnerToken = newOwnerLogin.data.token;
+
+    // Business owner cannot change operating_mode -> 403, but can update profile -> 200
+    const blockedMode = await api(`/api/organizations/${newOrgId}`, {
+      method: 'PATCH',
+      token: newOwnerToken,
+      body: { operating_mode: 'enterprise' },
+    });
+    assert.equal(blockedMode.status, 403);
+
+    const profileUpd = await api(`/api/organizations/${newOrgId}`, {
+      method: 'PATCH',
+      token: newOwnerToken,
+      body: { name: 'Cauvery Capital Pvt Ltd', settings: { loan_prefix: 'CAU-LN' } },
+    });
+    assert.equal(profileUpd.status, 200);
+    assert.equal(profileUpd.data.organization.settings.loan_prefix, 'CAU-LN');
+
+    // Super admin CAN upgrade operating_mode -> 200
+    const superModeUpd = await api(`/api/organizations/${newOrgId}`, {
+      method: 'PATCH',
+      token: superToken,
+      body: { operating_mode: 'enterprise' },
+    });
+    assert.equal(superModeUpd.status, 200);
+    assert.equal(superModeUpd.data.organization.operating_mode, 'enterprise');
+  });
 });

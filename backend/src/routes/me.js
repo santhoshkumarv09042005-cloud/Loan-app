@@ -67,12 +67,17 @@ router.get('/workspace', authenticateToken, async (req, res) => {
       permissionsSet: req.auth.permissions,
     });
 
+    const isSuper =
+      ['platform_super_admin', 'super_admin'].includes(req.auth.user.role) ||
+      ['platform_super_admin', 'super_admin'].includes(req.auth.roleSlug);
+
     res.json({
       user: {
         id: req.auth.userId,
         name: req.auth.user.name,
         email: req.auth.user.email,
-        role: req.auth.roleSlug || req.auth.user.role,
+        role: isSuper ? req.auth.user.role : req.auth.roleSlug || req.auth.user.role,
+        is_super_admin: isSuper,
         branch_id: req.auth.branchId,
         branch_name: req.auth.user.branch_name,
         preferred_lang: req.auth.user.preferred_lang,
@@ -85,6 +90,7 @@ router.get('/workspace', authenticateToken, async (req, res) => {
         enabled_modules: enabledModules,
         currency: organization.currency,
         locale: organization.locale,
+        settings: organization.settings || {},
       },
       permissions: req.auth.permissionList,
       record_scope: req.auth.recordScope,
