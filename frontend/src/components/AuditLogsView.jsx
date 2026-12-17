@@ -57,11 +57,6 @@ export default function AuditLogsView({ lang = 'en' }) {
             <Shield size={22} style={{ color: 'var(--primary)' }} />
             {lang === 'ta' ? 'தணிக்கை பதிவுகள் (Audit Logs)' : 'Audit Logs'}
           </h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'மாற்ற முடியாத பாதுகாப்பு மற்றும் நிதி செயல்பாட்டு பதிவுகள்.'
-              : 'Append-only security, permission, export, and financial activity trail.'}
-          </p>
         </div>
         <button className="btn btn-secondary" onClick={fetchLogs} disabled={loading}>
           <RefreshCw size={15} />

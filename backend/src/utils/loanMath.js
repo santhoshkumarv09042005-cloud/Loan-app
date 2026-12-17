@@ -3,81 +3,159 @@ export function formatINR(amount) {
   return '₹' + num.toLocaleString('en-IN', { maximumFractionDigits: 0 });
 }
 
+export function applyRounding(value, roundingRule = 'exact_paise') {
+  const num = Number(value || 0);
+  if (roundingRule === 'nearest_rupee') return Math.round(num);
+  if (roundingRule === 'ceil_rupee') return Math.ceil(num);
+  return +(num.toFixed(2));
+}
+
+function addInstallmentOffset(baseDate, index, frequency) {
+  const due = new Date(baseDate);
+  if (frequency === 'daily') {
+    due.setUTCDate(due.getUTCDate() + index);
+  } else if (frequency === 'weekly') {
+    due.setUTCDate(due.getUTCDate() + index * 7);
+  } else if (frequency === 'fortnightly') {
+    due.setUTCDate(due.getUTCDate() + index * 14);
+  } else {
+    due.setUTCMonth(due.getUTCMonth() + index);
+  }
+  return due.toISOString().slice(0, 10);
+}
+
+function getPeriodicRate(rawRate, ratePeriod, frequency) {
+  const annualRate = ratePeriod === 'monthly' ? rawRate * 12 : rawRate;
+  if (frequency === 'daily') return annualRate / 365 / 100;
+  if (frequency === 'weekly') return annualRate / 52 / 100;
+  if (frequency === 'fortnightly') return annualRate / 26 / 100;
+  return annualRate / 12 / 100;
+}
+
+export function calculateProcessingFee(principal, feeType = 'percent', feeValue = 0, roundingRule = 'exact_paise') {
+  const P = Number(principal || 0);
+  const val = Number(feeValue || 0);
+  if (val <= 0) return 0;
+  const raw = feeType === 'flat' ? val : (P * val) / 100;
+  return applyRounding(raw, roundingRule);
+}
+
 export function calculateLoanSchedule({
   principal,
   interestRate,
   ratePeriod = 'annual',
-  interestType = 'reducing',
+  interestType,
+  interestMethod,
+  repaymentFrequency = 'monthly',
   tenureMonths,
+  tenure,
   disbursementDate,
+  processingFeeType = 'percent',
+  processingFeeValue = 0,
+  roundingRule = 'exact_paise',
 }) {
   const P = Number(principal);
-  const N = Number(tenureMonths);
-  const rawRate = Number(interestRate);
+  const N = Number(tenure ?? tenureMonths);
+  const rawRate = Number(interestRate || 0);
+  const method = interestMethod || interestType || 'reducing';
+  const frequency = ['daily', 'weekly', 'fortnightly', 'monthly'].includes(repaymentFrequency)
+    ? repaymentFrequency
+    : 'monthly';
 
-  const monthlyRate =
-    ratePeriod === 'monthly' ? rawRate / 100 : rawRate / 12 / 100;
+  if (!P || P <= 0 || !N || N <= 0) {
+    throw new Error('Principal and tenure must be positive numbers');
+  }
+
+  const periodicRate = getPeriodicRate(rawRate, ratePeriod, frequency);
+  const processingFee = calculateProcessingFee(P, processingFeeType, processingFeeValue, roundingRule);
+  const startDate = disbursementDate ? new Date(disbursementDate) : new Date();
 
   const schedule = [];
   let totalInterest = 0;
-  let emi = 0;
+  let installmentAmount = 0;
 
-  const startDate = disbursementDate ? new Date(disbursementDate) : new Date();
-
-  if (interestType === 'flat') {
-    const monthlyInterest = +(P * monthlyRate).toFixed(2);
-    const monthlyPrincipal = +(P / N).toFixed(2);
-    emi = +(monthlyPrincipal + monthlyInterest).toFixed(2);
-    totalInterest = +(monthlyInterest * N).toFixed(2);
+  if (method === 'flat') {
+    const perPeriodInterest = applyRounding(P * periodicRate, roundingRule);
+    const perPeriodPrincipal = applyRounding(P / N, roundingRule);
+    installmentAmount = applyRounding(perPeriodPrincipal + perPeriodInterest, roundingRule);
 
     let remainingP = P;
     for (let i = 1; i <= N; i++) {
-      const due = new Date(startDate);
-      due.setMonth(due.getMonth() + i);
-      const pDue = i === N ? +remainingP.toFixed(2) : monthlyPrincipal;
-      remainingP = +(remainingP - pDue).toFixed(2);
+      const dueDate = addInstallmentOffset(startDate, i, frequency);
+      const pDue = i === N ? +(remainingP.toFixed(2)) : perPeriodPrincipal;
+      const iDue = perPeriodInterest;
+      const tDue = applyRounding(pDue + iDue, roundingRule);
+      remainingP = Math.max(0, +(remainingP - pDue).toFixed(2));
+      totalInterest = +(totalInterest + iDue).toFixed(2);
+
       schedule.push({
+        installmentNumber: i,
+        dueDate,
+        principalDue: pDue,
+        interestDue: iDue,
+        totalDue: tDue,
+        remainingPrincipal: remainingP,
+        // Backward-compatible snake_case aliases
         installment_no: i,
-        due_date: due.toISOString().slice(0, 10),
+        due_date: dueDate,
         principal_due: pDue,
-        interest_due: monthlyInterest,
-        total_due: +(pDue + monthlyInterest).toFixed(2),
+        interest_due: iDue,
+        total_due: tDue,
       });
     }
   } else {
-    // Reducing balance EMI
-    if (monthlyRate === 0) {
-      emi = +(P / N).toFixed(2);
+    // Reducing balance
+    if (periodicRate === 0) {
+      installmentAmount = applyRounding(P / N, roundingRule);
     } else {
-      const factor = Math.pow(1 + monthlyRate, N);
-      emi = +((P * monthlyRate * factor) / (factor - 1)).toFixed(2);
+      const factor = Math.pow(1 + periodicRate, N);
+      const rawEmi = (P * periodicRate * factor) / (factor - 1);
+      installmentAmount = applyRounding(rawEmi, roundingRule);
     }
 
     let balance = P;
     for (let i = 1; i <= N; i++) {
-      const due = new Date(startDate);
-      due.setMonth(due.getMonth() + i);
-      const iDue = +(balance * monthlyRate).toFixed(2);
-      let pDue = +(emi - iDue).toFixed(2);
-      if (i === N) {
-        pDue = +balance.toFixed(2);
-      }
+      const dueDate = addInstallmentOffset(startDate, i, frequency);
+      const iDue = applyRounding(balance * periodicRate, roundingRule);
+      let pDue = i === N ? +(balance.toFixed(2)) : applyRounding(installmentAmount - iDue, roundingRule);
+      if (pDue > balance) pDue = +(balance.toFixed(2));
+      const tDue = applyRounding(pDue + iDue, roundingRule);
       balance = Math.max(0, +(balance - pDue).toFixed(2));
       totalInterest = +(totalInterest + iDue).toFixed(2);
+
       schedule.push({
+        installmentNumber: i,
+        dueDate,
+        principalDue: pDue,
+        interestDue: iDue,
+        totalDue: tDue,
+        remainingPrincipal: balance,
+        // Backward-compatible snake_case aliases
         installment_no: i,
-        due_date: due.toISOString().slice(0, 10),
+        due_date: dueDate,
         principal_due: pDue,
         interest_due: iDue,
-        total_due: +(pDue + iDue).toFixed(2),
+        total_due: tDue,
       });
     }
   }
 
+  const totalInterestRounded = +(totalInterest.toFixed(2));
+  const totalPayable = +(P + totalInterestRounded + processingFee).toFixed(2);
+
   return {
-    emi_amount: emi,
-    total_interest: +totalInterest.toFixed(2),
-    total_payable: +(P + totalInterest).toFixed(2),
+    principal: P,
+    totalInterest: totalInterestRounded,
+    processingFee,
+    totalPayable,
+    installmentAmount,
+    repaymentFrequency: frequency,
+    interestMethod: method,
+    roundingRule,
+    // Backward-compatible aliases
+    emi_amount: installmentAmount,
+    total_interest: totalInterestRounded,
+    total_payable: totalPayable,
     schedule,
   };
 }

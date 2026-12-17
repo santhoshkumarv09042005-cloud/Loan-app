@@ -45,11 +45,6 @@ export default function CalculatorView({ lang }) {
           <h1 className="page-title tamil-text">
             {lang === 'ta' ? 'கடன் EMI & வட்டி கணிப்பான்' : 'Interactive EMI & Interest Simulator'}
           </h1>
-          <p className="page-subtitle tamil-text">
-            {lang === 'ta'
-              ? 'கடன் வழங்குவதற்கு முன் Reducing Balance vs Flat Interest அட்டவணையை ஒப்பிடுக.'
-              : 'Compare Reducing Balance vs Flat Interest schedules before disbursing a loan.'}
-          </p>
         </div>
       </div>
 

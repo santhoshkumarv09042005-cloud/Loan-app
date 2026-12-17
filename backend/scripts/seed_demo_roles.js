@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import bcrypt from 'bcryptjs';
-import { initDatabase, seedOrganizationRoles, getDbEngine } from '../src/db/index.js';
+import { initDatabase, seedOrganizationRoles, seedDefaultLoanProducts, getDbEngine } from '../src/db/index.js';
 import { calculateLoanSchedule } from '../src/utils/loanMath.js';
 import { writeAuditLog } from '../src/utils/audit.js';
 
@@ -256,6 +256,7 @@ async function run() {
   });
 
   const kaveriRoles = await seedOrganizationRoles(pool, kaveri.id);
+  await seedDefaultLoanProducts(pool, kaveri.id);
 
   // Ensure collection_agent in Kaveri Finance uses 'assigned' record_scope as specified
   await pool.query(
@@ -482,6 +483,7 @@ async function run() {
     code: 'MDU-01',
   });
   const vaigaiRoles = await seedOrganizationRoles(pool, vaigai.id);
+  await seedDefaultLoanProducts(pool, vaigai.id);
   const vaigaiOwner = await upsertUserWithRole(pool, {
     organizationId: vaigai.id,
     branchId: vaigaiBranch.id,

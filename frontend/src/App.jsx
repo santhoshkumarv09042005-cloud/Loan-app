@@ -346,153 +346,97 @@ export default function App() {
               onClick={() => setSidebarOpen(!sidebarOpen)}
               aria-label="Toggle navigation"
             >
-              <Menu size={20} />
+              <Menu size={19} strokeWidth={1.8} />
             </button>
             <div className="topbar-title tamil-text">{activeNavLabel}</div>
           </div>
 
           <div className="topbar-right">
-            {(can('customers', 'create') || can('loans', 'create') || can('payments', 'create')) && (
-              <div className="dropdown-wrap hide-mobile" ref={quickRef}>
+            <div className="topbar-utility-group">
+              {/* Notifications */}
+              <div className="dropdown-wrap" ref={notifRef}>
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => setQuickMenuOpen((o) => !o)}
-                  aria-label={lang === 'ta' ? 'விரைவு செயல்' : 'Quick Action'}
+                  className="icon-btn topbar-control"
+                  onClick={() => setNotifOpen((o) => !o)}
+                  aria-label="Notifications"
                 >
-                  <Plus size={14} strokeWidth={2} />
-                  <span>{lang === 'ta' ? 'விரைவு செயல்' : 'Quick Action'}</span>
-                  <ChevronDown size={13} strokeWidth={1.75} />
+                  <Bell size={16} strokeWidth={1.75} />
+                  {notifications.length > 0 && <span className="icon-btn-dot" />}
                 </button>
-                {quickMenuOpen && (
-                  <div className="dropdown-menu">
-                    <div className="dropdown-header">{lang === 'ta' ? 'புதியது' : 'Create'}</div>
-                    {can('customers', 'create') && (
-                      <button
-                        type="button"
-                        className="dropdown-item"
-                        onClick={() => {
-                          setQuickMenuOpen(false);
-                          setActiveTab('customers');
-                        }}
-                      >
-                        <UserPlus size={14} strokeWidth={1.7} />
-                        {t.actions.addCustomer}
-                      </button>
+                {notifOpen && (
+                  <div className="dropdown-menu" style={{ minWidth: 280 }}>
+                    <div className="dropdown-header">
+                      {lang === 'ta' ? 'அறிவிப்புகள்' : 'Notifications'}
+                    </div>
+                    {notifications.length === 0 && (
+                      <div className="dropdown-item" style={{ cursor: 'default', color: 'var(--text-muted)' }}>
+                        {lang === 'ta' ? 'புதிய அறிவிப்புகள் இல்லை' : 'All clear — no alerts'}
+                      </div>
                     )}
-                    {can('loans', 'create') && (
-                      <button
-                        type="button"
+                    {notifications.map((n) => (
+                      <div
+                        key={n.id}
                         className="dropdown-item"
-                        onClick={() => {
-                          setQuickMenuOpen(false);
-                          setShowCreateLoan(true);
-                        }}
+                        style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2, cursor: 'default' }}
                       >
-                        <FileSpreadsheet size={14} strokeWidth={1.7} />
-                        {t.actions.createLoan}
-                      </button>
-                    )}
-                    {can('payments', 'create') && (
-                      <button
-                        type="button"
-                        className="dropdown-item"
-                        onClick={() => {
-                          setQuickMenuOpen(false);
-                          handleOpenRecordPayment(null);
-                        }}
-                      >
-                        <IndianRupee size={14} strokeWidth={1.7} />
-                        {t.actions.recordPayment}
-                      </button>
-                    )}
+                        <div className="row row-gap-2">
+                          <span
+                            className="chart-legend-dot"
+                            style={{
+                              background:
+                                n.tone === 'danger'
+                                  ? 'var(--danger)'
+                                  : n.tone === 'warning'
+                                    ? 'var(--warning)'
+                                    : 'var(--primary)',
+                            }}
+                          />
+                          <span className="font-semibold text-sm tamil-text">{n.title}</span>
+                        </div>
+                        <span className="text-sm" style={{ color: 'var(--text-muted)', paddingLeft: 17 }}>
+                          {n.desc}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
-            )}
 
-            {/* Notifications */}
-            <div className="dropdown-wrap" ref={notifRef}>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setNotifOpen((o) => !o)}
-                aria-label="Notifications"
-              >
-                <Bell size={16} strokeWidth={1.7} />
-                {notifications.length > 0 && <span className="icon-btn-dot" />}
-              </button>
-              {notifOpen && (
-                <div className="dropdown-menu" style={{ minWidth: 280 }}>
-                  <div className="dropdown-header">
-                    {lang === 'ta' ? 'அறிவிப்புகள்' : 'Notifications'}
-                  </div>
-                  {notifications.length === 0 && (
-                    <div className="dropdown-item" style={{ cursor: 'default', color: 'var(--text-muted)' }}>
-                      {lang === 'ta' ? 'புதிய அறிவிப்புகள் இல்லை' : 'All clear — no alerts'}
-                    </div>
-                  )}
-                  {notifications.map((n) => (
-                    <div
-                      key={n.id}
-                      className="dropdown-item"
-                      style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2, cursor: 'default' }}
-                    >
-                      <div className="row row-gap-2">
-                        <span
-                          className="chart-legend-dot"
-                          style={{
-                            background:
-                              n.tone === 'danger'
-                                ? 'var(--danger)'
-                                : n.tone === 'warning'
-                                  ? 'var(--warning)'
-                                  : 'var(--primary)',
-                          }}
-                        />
-                        <span className="font-semibold text-sm tamil-text">{n.title}</span>
-                      </div>
-                      <span className="text-sm" style={{ color: 'var(--text-muted)', paddingLeft: 17 }}>
-                        {n.desc}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+              {/* Desktop Theme toggle (hidden on mobile; inside Profile menu) */}
+              <ThemeToggle className="hide-mobile topbar-control" />
+
+              {/* Language toggle (EN | த on mobile, EN | தமிழ் on desktop) */}
+              <div className="lang-toggle topbar-lang">
+                <button
+                  className={`lang-btn ${lang === 'en' ? 'active' : ''}`}
+                  onClick={() => setLang('en')}
+                >
+                  EN
+                </button>
+                <button
+                  className={`lang-btn tamil-text ${lang === 'ta' ? 'active' : ''}`}
+                  onClick={() => setLang('ta')}
+                  aria-label="தமிழ்"
+                >
+                  <span className="hide-mobile">தமிழ்</span>
+                  <span className="show-mobile">த</span>
+                </button>
+              </div>
             </div>
 
-            {/* Desktop Theme toggle (hidden on mobile; moved into Profile menu) */}
-            <ThemeToggle className="hide-mobile" />
-
-            {/* Language toggle (EN | த on mobile, EN | தமிழ் on desktop) */}
-            <div className="lang-toggle">
-              <button
-                className={`lang-btn ${lang === 'en' ? 'active' : ''}`}
-                onClick={() => setLang('en')}
-              >
-                EN
-              </button>
-              <button
-                className={`lang-btn tamil-text ${lang === 'ta' ? 'active' : ''}`}
-                onClick={() => setLang('ta')}
-                aria-label="தமிழ்"
-              >
-                <span className="hide-mobile">தமிழ்</span>
-                <span className="show-mobile">த</span>
-              </button>
-            </div>
+            <span className="topbar-divider hide-mobile" aria-hidden="true" />
 
             {/* Profile menu */}
             <div className="dropdown-wrap" ref={profileRef}>
               <button
                 type="button"
-                className="profile-chip"
+                className="profile-chip topbar-profile"
                 onClick={() => setProfileOpen((o) => !o)}
                 aria-label="Account menu"
+                title={user.name}
               >
                 <Avatar name={user.name} />
-                <span className="profile-chip-name truncate hide-mobile" style={{ maxWidth: 120 }}>{user.name}</span>
-                <ChevronDown size={13} className="hide-mobile" style={{ color: 'var(--text-muted)' }} />
               </button>
               {profileOpen && (
                 <div className="dropdown-menu" style={{ minWidth: 240 }}>
