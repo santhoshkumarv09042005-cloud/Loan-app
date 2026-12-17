@@ -1,9 +1,19 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Search, Plus, Eye, IndianRupee, MessageSquare, X, FileSpreadsheet, Inbox } from 'lucide-react';
+import {
+  Search,
+  Plus,
+  IndianRupee,
+  MessageSquare,
+  FileSpreadsheet,
+  Inbox,
+  ArrowLeft,
+  Phone,
+  Calendar,
+} from 'lucide-react';
 import { apiFetch } from '../api/client';
-import { formatINR, formatINRParts, translations } from '../i18n/translations';
+import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { SegmentedControl, Pagination, EmptyState, Skeleton, INR, Money } from './ui';
+import { SegmentedControl, Pagination, EmptyState, Skeleton, Money } from './ui';
 
 const PAGE_SIZE = 8;
 
@@ -20,7 +30,11 @@ export default function LoansView({
   const [status, setStatus] = useState('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [selectedLoanId, setSelectedLoanId] = useState(null);
   const [selectedLoanDetail, setSelectedLoanDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [detailTab, setDetailTab] = useState('schedule');
   const [page, setPage] = useState(1);
 
   useEffect(() => {
@@ -36,14 +50,36 @@ export default function LoansView({
       const data = await apiFetch(`/loans?${qs.toString()}`);
       setLoans(data);
       setPage(1);
+      if (data.length > 0) {
+        const keep = data.find((item) => item.id === selectedLoanId);
+        const nextId = keep ? keep.id : data[0].id;
+        setSelectedLoanId(nextId);
+        fetchDetail(nextId);
+      } else {
+        setSelectedLoanId(null);
+        setSelectedLoanDetail(null);
+      }
     } finally {
       setLoading(false);
     }
   }
 
-  async function openDetail(id) {
-    const data = await apiFetch(`/loans/${id}`);
-    setSelectedLoanDetail(data);
+  async function fetchDetail(id) {
+    if (!id) return;
+    setDetailLoading(true);
+    try {
+      const data = await apiFetch(`/loans/${id}`);
+      setSelectedLoanDetail(data);
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  function handleSelectLoan(id) {
+    setSelectedLoanId(id);
+    setDetailTab('schedule');
+    setMobileDetailOpen(true);
+    fetchDetail(id);
   }
 
   const totalPages = Math.max(1, Math.ceil(loans.length / PAGE_SIZE));
@@ -59,15 +95,25 @@ export default function LoansView({
     [lang, t]
   );
 
+  const detailTabOptions = useMemo(
+    () => [
+      { value: 'schedule', label: lang === 'ta' ? 'தவணை அட்டவணை' : 'Schedule' },
+      { value: 'payments', label: lang === 'ta' ? 'வசூல்' : 'Payments' },
+      { value: 'comms', label: lang === 'ta' ? 'தொடர்பு' : 'Activity' },
+    ],
+    [lang]
+  );
+
   return (
-    <div className="grid-12">
-      <div className="col-12 page-header">
+    <div className="stack stack-gap-4">
+      {/* Page Header */}
+      <div className="page-header">
         <div>
           <h1 className="page-title tamil-text">{t.nav.loans}</h1>
           <p className="page-subtitle tamil-text">
             {lang === 'ta'
               ? 'அனைத்து கடன் கணக்குகள், வட்டி விகிதங்கள் மற்றும் தவணை அட்டவணை.'
-              : 'Manage active, overdue, and closed loans with separated Principal & Interest tracking.'}
+              : 'Select a loan card to inspect repayment schedules, balances, and collection actions.'}
           </p>
         </div>
         {can('loans', 'create') && (
@@ -80,9 +126,9 @@ export default function LoansView({
         )}
       </div>
 
-      {/* Toolbar */}
-      <div className="col-12 card card-flush">
-        <div className="table-toolbar">
+      {/* Filter & Search Bar */}
+      <div className="card" style={{ padding: 'var(--space-3) var(--space-4)' }}>
+        <div className="row row-between row-wrap row-gap-3">
           <SegmentedControl options={filterOptions} value={status} onChange={setStatus} />
           <form
             onSubmit={(e) => {
@@ -90,7 +136,7 @@ export default function LoansView({
               loadLoans(search);
             }}
             className="row row-gap-2 grow"
-            style={{ minWidth: 240, maxWidth: 380 }}
+            style={{ minWidth: 220, maxWidth: 420 }}
           >
             <div className="search-input-wrap grow">
               <Search size={15} />
@@ -106,236 +152,343 @@ export default function LoansView({
             </button>
           </form>
         </div>
-
-        {/* Desktop table */}
-        <div className="table-wrap desktop-table-only">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Loan #</th>
-                <th>{lang === 'ta' ? 'வாடிக்கையாளர்' : 'Borrower'}</th>
-                <th>{lang === 'ta' ? 'வட்டி விகிதம்' : 'Rate & Type'}</th>
-                <th className="num-right">{lang === 'ta' ? 'அசல் நிலுவை' : 'Principal Out.'}</th>
-                <th className="num-right">{lang === 'ta' ? 'வட்டி நிலுவை' : 'Interest Out.'}</th>
-                <th className="num-right">{lang === 'ta' ? 'மொத்த நிலுவை' : 'Total Out.'}</th>
-                <th>{lang === 'ta' ? 'நிலை' : 'Status'}</th>
-                <th>{lang === 'ta' ? 'செயல்கள்' : 'Actions'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                Array.from({ length: 5 }).map((_, i) => (
-                  <tr key={i}>
-                    {Array.from({ length: 8 }).map((__, j) => (
-                      <td key={j}><Skeleton height={16} /></td>
-                    ))}
-                  </tr>
-                ))
-              ) : paged.length === 0 ? (
-                <tr>
-                  <td colSpan={8}>
-                    <EmptyState icon={Inbox} title={lang === 'ta' ? 'கடன்கள் இல்லை' : 'No loans match the filter'} />
-                  </td>
-                </tr>
-              ) : (
-                paged.map((l) => (
-                  <tr key={l.id}>
-                    <td>
-                      <div className="cell-strong">{l.loan_number}</div>
-                      <div className="cell-sub">{l.loan_type}</div>
-                    </td>
-                    <td>
-                      <div className="cell-strong">{l.customer_name}</div>
-                      {l.customer_tamil_name && (
-                        <div className="cell-sub tamil-text">{l.customer_tamil_name}</div>
-                      )}
-                    </td>
-                    <td>
-                      <div className="tabular font-medium">
-                        {l.interest_rate}% {l.rate_period === 'monthly' ? '/ month' : 'p.a.'}
-                      </div>
-                      <div className="cell-sub" style={{ textTransform: 'capitalize' }}>
-                        {l.interest_type} • {l.tenure_months}m
-                      </div>
-                    </td>
-                    <td className="num-right font-medium">
-                      <Money amount={l.principal_outstanding} status={l.status} decimals />
-                    </td>
-                    <td className="num-right font-medium">
-                      <Money amount={l.interest_outstanding} status={l.status} decimals />
-                    </td>
-                    <td className="num-right cell-strong">
-                      <Money amount={l.total_outstanding} status={l.status} />
-                    </td>
-                    <td>
-                      <span className={`badge badge-dot badge-${l.status}`}>
-                        {t.status[l.status] || l.status}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="row row-gap-2">
-                        <button className="btn btn-secondary btn-sm btn-icon" onClick={() => openDetail(l.id)} title={lang === 'ta' ? 'அட்டவணை பார்' : 'View Schedule'}>
-                          <Eye size={14} />
-                        </button>
-                        {l.status !== 'closed' && (
-                          <>
-                            <button
-                              className="btn btn-secondary btn-sm btn-icon"
-                              onClick={() => onOpenRecordPayment(l.id)}
-                              title={t.actions.recordPayment}
-                            >
-                              <IndianRupee size={14} />
-                            </button>
-                            <button
-                              className="btn btn-secondary btn-sm btn-icon"
-                              onClick={() => onOpenQuickReminder(l.id, l.status === 'overdue' ? 'firm' : 'polite')}
-                              title={t.actions.sendReminder}
-                            >
-                              <MessageSquare size={14} />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Mobile cards */}
-        <div className="mobile-card-list" style={{ padding: 'var(--space-4)' }}>
-          {loading && Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="card" style={{ padding: 14 }}><Skeleton height={60} radius={8} /></div>
-          ))}
-          {!loading && paged.length === 0 && (
-            <EmptyState icon={Inbox} title={lang === 'ta' ? 'கடன்கள் இல்லை' : 'No loans match the filter'} />
-          )}
-          {!loading && paged.map((l) => (
-            <div key={`m-${l.id}`} className="card" style={{ padding: 14 }}>
-              <div className="row row-between" style={{ alignItems: 'flex-start', marginBottom: 10 }}>
-                <div>
-                  <div className="cell-strong text-md">{l.customer_name}</div>
-                  <div className="cell-sub">{l.loan_number} • {l.customer_phone}</div>
-                </div>
-                <span className={`badge badge-dot badge-${l.status}`}>{t.status[l.status] || l.status}</span>
-              </div>
-              <div className="row row-between" style={{ padding: '8px 0', borderTop: '1px solid var(--border-inner)', borderBottom: '1px solid var(--border-inner)', marginBottom: 10 }}>
-                <span className="muted text-sm">{lang === 'ta' ? 'மொத்த நிலுவை' : 'Total Outstanding'}</span>
-                <Money amount={l.total_outstanding} status={l.status} className="font-semibold text-lg" />
-              </div>
-              <div className="row row-gap-2">
-                <button className="btn btn-sm btn-secondary grow" onClick={() => openDetail(l.id)}>
-                  <Eye size={14} /> {lang === 'ta' ? 'விவரம்' : 'View'}
-                </button>
-                {l.status !== 'closed' && can('payments', 'create') && (
-                  <button className="btn btn-sm btn-primary grow" onClick={() => onOpenRecordPayment(l.id)}>
-                    <IndianRupee size={14} /> {lang === 'ta' ? 'வசூல்' : 'Collect'}
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {!loading && loans.length > 0 && (
-          <Pagination
-            page={page}
-            totalPages={totalPages}
-            total={loans.length}
-            pageSize={PAGE_SIZE}
-            onPageChange={setPage}
-          />
-        )}
       </div>
 
-      {/* Loan detail modal */}
-      {selectedLoanDetail && (
-        <div className="modal-backdrop" onClick={() => setSelectedLoanDetail(null)}>
-          <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <h2 className="modal-title">
-                  <FileSpreadsheet size={20} style={{ color: 'var(--primary)', verticalAlign: '-4px', marginRight: 6 }} />
-                  {selectedLoanDetail.loan.loan_number}
-                </h2>
-                <div className="modal-subtitle tamil-text">{selectedLoanDetail.loan.customer_name}</div>
-                <div className="muted text-sm" style={{ marginTop: 2 }}>
-                  {selectedLoanDetail.loan.loan_type} • {lang === 'ta' ? 'வழங்கப்பட்ட தேதி' : 'Disbursed'} {String(selectedLoanDetail.loan.disbursement_date).slice(0, 10)}
-                </div>
+      {/* Master-Detail Split Layout */}
+      <div className="split-layout">
+        {/* Left: Loan Card List */}
+        <div className="split-list">
+          {loading ? (
+            Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="loan-card">
+                <Skeleton height={18} width="55%" />
+                <Skeleton height={14} width="40%" />
+                <Skeleton height={28} width="70%" />
               </div>
-              <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setSelectedLoanDetail(null)}>
-                <X size={16} />
-              </button>
+            ))
+          ) : paged.length === 0 ? (
+            <div className="card">
+              <EmptyState icon={Inbox} title={lang === 'ta' ? 'கடன்கள் இல்லை' : 'No loans match the filter'} />
             </div>
+          ) : (
+            paged.map((l) => {
+              const isSelected = selectedLoanId === l.id;
+              return (
+                <div
+                  key={l.id}
+                  role="button"
+                  tabIndex={0}
+                  className={`loan-card ${isSelected ? 'selected' : ''}`}
+                  onClick={() => handleSelectLoan(l.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleSelectLoan(l.id);
+                    }
+                  }}
+                >
+                  <div className="row row-between" style={{ alignItems: 'flex-start', gap: 8 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="cell-strong text-md tamil-text truncate">{l.customer_name}</div>
+                      <div className="cell-sub">
+                        {l.loan_number}
+                        {l.customer_phone ? ` • ${l.customer_phone}` : ''}
+                      </div>
+                    </div>
+                    <span className={`badge badge-dot badge-${l.status}`}>{t.status[l.status] || l.status}</span>
+                  </div>
 
-            <div className="grid-12" style={{ marginBottom: 20 }}>
-              <div className="col-4 callout">
-                <div className="split-label">{lang === 'ta' ? 'அசல் நிலுவை' : 'Principal Outstanding'}</div>
-                <div className="tabular text-xl font-bold text-primary-accent" style={{ margin: '4px 0' }}>
-                  {formatINR(selectedLoanDetail.loan.principal_outstanding)}
-                </div>
-                <div className="muted text-xs">
-                  {lang === 'ta' ? 'வழங்கப்பட்டது' : 'of'} {formatINR(selectedLoanDetail.loan.principal_amount)}
-                </div>
-              </div>
-              <div className="col-4 callout callout-warning">
-                <div className="split-label">{lang === 'ta' ? 'வட்டி நிலுவை' : 'Interest Outstanding'}</div>
-                <div className="tabular text-xl font-bold text-warning" style={{ margin: '4px 0' }}>
-                  {formatINR(selectedLoanDetail.loan.interest_outstanding)}
-                </div>
-                <div className="muted text-xs">
-                  {selectedLoanDetail.loan.interest_rate}% {selectedLoanDetail.loan.rate_period === 'monthly' ? '/ month' : 'p.a.'}
-                </div>
-              </div>
-              <div className="col-4 callout callout-neutral">
-                <div className="split-label">{lang === 'ta' ? 'மொத்த நிலுவை' : 'Total Outstanding'}</div>
-                <div className="tabular text-xl font-bold" style={{ margin: '4px 0' }}>
-                  {formatINR(selectedLoanDetail.loan.total_outstanding)}
-                </div>
-                <div className="muted text-xs">
-                  EMI: {formatINR(selectedLoanDetail.loan.emi_amount)}/mo
-                </div>
-              </div>
-            </div>
+                  <div className="row row-wrap" style={{ gap: 6 }}>
+                    <span className="chip">{l.loan_type}</span>
+                    <span className="chip tabular">
+                      {l.interest_rate}% {l.rate_period === 'monthly' ? '/mo' : 'p.a.'}
+                    </span>
+                    <span className="chip tabular">EMI {formatINR(l.emi_amount)}</span>
+                  </div>
 
-            <h3 className="text-lg" style={{ margin: '0 0 10px' }}>
-              {lang === 'ta' ? 'திருப்பிச் செலுத்தும் அட்டவணை' : 'Repayment Schedule'}
-            </h3>
-            <div className="table-wrap" style={{ maxHeight: 300, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>{lang === 'ta' ? 'தேதி' : 'Due Date'}</th>
-                    <th>{lang === 'ta' ? 'அசல்' : 'Principal'}</th>
-                    <th>{lang === 'ta' ? 'வட்டி' : 'Interest'}</th>
-                    <th>{lang === 'ta' ? 'மொத்த தவணை' : 'Total EMI'}</th>
-                    <th>{lang === 'ta' ? 'நிலை' : 'Status'}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {selectedLoanDetail.schedule.map((row) => (
-                    <tr key={row.id}>
-                      <td className="tabular">{row.installment_no}</td>
-                      <td className="tabular">{String(row.due_date).slice(0, 10)}</td>
-                      <td className="num-right">{formatINR(row.principal_due)}</td>
-                      <td className="num-right">{formatINR(row.interest_due)}</td>
-                      <td className="num-right cell-strong">{formatINR(row.total_due)}</td>
-                      <td>
-                        <span className={`badge badge-dot badge-${row.status}`}>
-                          {t.status[row.status] || row.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                  <div
+                    className="row row-between"
+                    style={{
+                      paddingTop: 10,
+                      borderTop: '1px solid var(--border-inner)',
+                    }}
+                  >
+                    <div>
+                      <div className="text-xs muted">{lang === 'ta' ? 'மொத்த நிலுவை' : 'Total Outstanding'}</div>
+                      <Money amount={l.total_outstanding} status={l.status} className="font-bold text-lg" />
+                    </div>
+                    <div className="row row-gap-2" onClick={(e) => e.stopPropagation()}>
+                      {l.status !== 'closed' && can('payments', 'create') && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => onOpenRecordPayment(l.id)}
+                        >
+                          <IndianRupee size={14} />
+                          <span>{lang === 'ta' ? 'வசூல்' : 'Collect'}</span>
+                        </button>
+                      )}
+                      {l.status !== 'closed' && can('communications', 'create') && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => onOpenQuickReminder(l.id)}
+                          aria-label={lang === 'ta' ? 'நினைவூட்டல்' : 'Remind'}
+                          title={lang === 'ta' ? 'நினைவூட்டல்' : 'Send Reminder'}
+                        >
+                          <MessageSquare size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          {!loading && loans.length > 0 && (
+            <div className="card" style={{ padding: '4px 12px' }}>
+              <Pagination
+                page={page}
+                totalPages={totalPages}
+                total={loans.length}
+                pageSize={PAGE_SIZE}
+                onPageChange={setPage}
+              />
             </div>
-          </div>
+          )}
         </div>
-      )}
+
+        {/* Right: Sticky Detail Panel (Full-screen on mobile when open) */}
+        <div
+          className={`split-detail ${
+            mobileDetailOpen ? 'split-detail-mobile-fullscreen' : 'split-detail-pane-desktop-hidden'
+          }`}
+        >
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm mobile-detail-back"
+            onClick={() => setMobileDetailOpen(false)}
+          >
+            <ArrowLeft size={15} />
+            <span className="tamil-text">{lang === 'ta' ? 'கடன்களுக்குத் திரும்பு' : 'Back to Loans'}</span>
+          </button>
+
+          {detailLoading ? (
+            <div className="stack stack-gap-4">
+              <Skeleton height={28} width="45%" />
+              <Skeleton height={16} width="65%" />
+              <div className="grid-12">
+                <div className="col-4"><Skeleton height={76} radius={12} /></div>
+                <div className="col-4"><Skeleton height={76} radius={12} /></div>
+                <div className="col-4"><Skeleton height={76} radius={12} /></div>
+              </div>
+              <Skeleton height={220} radius={12} />
+            </div>
+          ) : !selectedLoanDetail ? (
+            <EmptyState
+              icon={FileSpreadsheet}
+              title={lang === 'ta' ? 'கடன் விவரம்' : 'Select a loan'}
+              description={
+                lang === 'ta'
+                  ? 'விவரங்களைப் பார்க்க இடதுபுறத்தில் உள்ள கடனைத் தேர்ந்தெடுக்கவும்.'
+                  : 'Choose a loan from the list to inspect its repayment schedule and payment history.'
+              }
+            />
+          ) : (
+            <div className="stack stack-gap-4">
+              {/* Detail Header */}
+              <div className="row row-between row-wrap row-gap-3" style={{ alignItems: 'flex-start' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="row row-gap-2 row-wrap">
+                    <h2 className="page-title" style={{ fontSize: 'var(--fs-xl)' }}>
+                      {selectedLoanDetail.loan.loan_number}
+                    </h2>
+                    <span className={`badge badge-dot badge-${selectedLoanDetail.loan.status}`}>
+                      {t.status[selectedLoanDetail.loan.status] || selectedLoanDetail.loan.status}
+                    </span>
+                  </div>
+                  <div className="font-semibold text-md tamil-text" style={{ marginTop: 4 }}>
+                    {selectedLoanDetail.loan.customer_name}
+                  </div>
+                  <div className="row row-wrap row-gap-2 muted text-sm" style={{ marginTop: 6 }}>
+                    <span className="chip">{selectedLoanDetail.loan.loan_type}</span>
+                    {selectedLoanDetail.loan.customer_phone && (
+                      <span className="chip">
+                        <Phone size={12} />
+                        {selectedLoanDetail.loan.customer_phone}
+                      </span>
+                    )}
+                    <span className="chip">
+                      <Calendar size={12} />
+                      {lang === 'ta' ? 'வழங்கப்பட்டது' : 'Disbursed'}{' '}
+                      {String(selectedLoanDetail.loan.disbursement_date).slice(0, 10)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="row row-gap-2 row-wrap">
+                  {selectedLoanDetail.loan.status !== 'closed' && can('payments', 'create') && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => onOpenRecordPayment(selectedLoanDetail.loan.id)}
+                    >
+                      <IndianRupee size={15} />
+                      {t.actions.recordPayment}
+                    </button>
+                  )}
+                  {selectedLoanDetail.loan.status !== 'closed' && can('communications', 'create') && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => onOpenQuickReminder(selectedLoanDetail.loan.id)}
+                    >
+                      <MessageSquare size={15} />
+                      {lang === 'ta' ? 'நினைவூட்டல்' : 'Remind'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Financial Breakdown */}
+              <div className="grid-12">
+                <div className="col-4 stat-tile">
+                  <div className="stat-tile-label">{lang === 'ta' ? 'அசல் நிலுவை' : 'Principal Outstanding'}</div>
+                  <Money
+                    amount={selectedLoanDetail.loan.principal_outstanding}
+                    status={selectedLoanDetail.loan.status}
+                    className="stat-tile-value"
+                  />
+                  <div className="muted text-xs">
+                    {lang === 'ta' ? 'வழங்கப்பட்டது' : 'of'} {formatINR(selectedLoanDetail.loan.principal_amount)}
+                  </div>
+                </div>
+                <div className="col-4 stat-tile">
+                  <div className="stat-tile-label">{lang === 'ta' ? 'வட்டி நிலுவை' : 'Interest Outstanding'}</div>
+                  <Money
+                    amount={selectedLoanDetail.loan.interest_outstanding}
+                    status={selectedLoanDetail.loan.status}
+                    className="stat-tile-value"
+                  />
+                  <div className="muted text-xs">
+                    {selectedLoanDetail.loan.interest_rate}%{' '}
+                    {selectedLoanDetail.loan.rate_period === 'monthly' ? '/ month' : 'p.a.'}
+                  </div>
+                </div>
+                <div className="col-4 stat-tile">
+                  <div className="stat-tile-label">{lang === 'ta' ? 'மொத்த நிலுவை' : 'Total Outstanding'}</div>
+                  <Money
+                    amount={selectedLoanDetail.loan.total_outstanding}
+                    status={selectedLoanDetail.loan.status}
+                    className="stat-tile-value"
+                  />
+                  <div className="muted text-xs">
+                    EMI: {formatINR(selectedLoanDetail.loan.emi_amount)}/mo
+                  </div>
+                </div>
+              </div>
+
+              {/* Detail Sub-tabs */}
+              <div className="row row-between row-wrap row-gap-2">
+                <SegmentedControl options={detailTabOptions} value={detailTab} onChange={setDetailTab} />
+              </div>
+
+              {detailTab === 'schedule' && (
+                <div
+                  className="table-wrap"
+                  style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}
+                >
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>{lang === 'ta' ? 'தேதி' : 'Due Date'}</th>
+                        <th className="num-right">{lang === 'ta' ? 'அசல்' : 'Principal'}</th>
+                        <th className="num-right">{lang === 'ta' ? 'வட்டி' : 'Interest'}</th>
+                        <th className="num-right">{lang === 'ta' ? 'மொத்த தவணை' : 'Total EMI'}</th>
+                        <th>{lang === 'ta' ? 'நிலை' : 'Status'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(selectedLoanDetail.schedule || []).map((row) => (
+                        <tr key={row.id}>
+                          <td className="tabular">{row.installment_no}</td>
+                          <td className="tabular">{String(row.due_date).slice(0, 10)}</td>
+                          <td className="num-right">{formatINR(row.principal_due)}</td>
+                          <td className="num-right">{formatINR(row.interest_due)}</td>
+                          <td className="num-right cell-strong">{formatINR(row.total_due)}</td>
+                          <td>
+                            <span className={`badge badge-dot badge-${row.status}`}>
+                              {t.status[row.status] || row.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {detailTab === 'payments' && (
+                <div
+                  className="table-wrap"
+                  style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}
+                >
+                  {(selectedLoanDetail.payments || []).length === 0 ? (
+                    <EmptyState icon={IndianRupee} title={lang === 'ta' ? 'வசூல் பதிவுகள் இல்லை' : 'No payments recorded yet'} />
+                  ) : (
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>{lang === 'ta' ? 'தேதி' : 'Date'}</th>
+                          <th>{lang === 'ta' ? 'முறை' : 'Mode'}</th>
+                          <th className="num-right">{lang === 'ta' ? 'தொகை' : 'Amount'}</th>
+                          <th>{lang === 'ta' ? 'குறிப்பு' : 'Reference'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedLoanDetail.payments.map((p) => (
+                          <tr key={p.id}>
+                            <td className="tabular">{String(p.payment_date || p.created_at).slice(0, 10)}</td>
+                            <td>
+                              <span className="chip">{p.payment_mode}</span>
+                            </td>
+                            <td className="num-right">
+                              <Money amount={p.amount_paid} tone="received" className="font-semibold" />
+                            </td>
+                            <td className="muted">{p.receipt_number || p.notes || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+
+              {detailTab === 'comms' && (
+                <div className="stack stack-gap-2">
+                  {(selectedLoanDetail.communications || []).length === 0 ? (
+                    <EmptyState icon={MessageSquare} title={lang === 'ta' ? 'தொடர்பு வரலாறு இல்லை' : 'No communication logs yet'} />
+                  ) : (
+                    selectedLoanDetail.communications.map((c) => (
+                      <div key={c.id} className="list-item">
+                        <div className="row row-between row-gap-2">
+                          <span className="chip">{c.channel}</span>
+                          <span className="text-xs muted tabular">{String(c.created_at).slice(0, 10)}</span>
+                        </div>
+                        <div className="text-sm tamil-text" style={{ marginTop: 6 }}>
+                          {c.message}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
