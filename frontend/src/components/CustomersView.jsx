@@ -1,31 +1,45 @@
 import React, { useState, useEffect } from 'react';
-import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox } from 'lucide-react';
+import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle, Pencil, UserX, UserCheck, KeyRound, Copy, Check } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Skeleton, EmptyState, ProgressBar, Money } from './ui';
+import ReasonModal from './ReasonModal';
 
-export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
-  const { can } = useWorkspace();
+export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
+  const { can, user, isReadOnlyMode } = useWorkspace();
   const t = translations[lang];
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
-  const [showAdd, setShowAdd] = useState(false);
   const [detail, setDetail] = useState(null);
-  const [form, setForm] = useState({
+  const [reasonAction, setReasonAction] = useState(null); // { mode: 'delete' | 'deactivate' | 'reactivate', customer }
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({
     full_name: '',
     tamil_name: '',
     phone: '',
-    whatsapp_number: '',
-    city: 'Chennai',
+    city: '',
     address: '',
-    kyc_type: 'Aadhaar',
-    kyc_number: '',
-    kyc_verified: true,
-    preferred_language: 'ta',
     notes: '',
   });
+  const [editError, setEditError] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const roleSlug = user?.role || '';
+  const isAgentOnly = roleSlug === 'collection_agent';
+  const canEditCustomer = can('customers', 'edit') && roleSlug !== 'auditor';
+  const canProvisionPortal = !isReadOnlyMode && ['super_admin', 'platform_super_admin', 'business_owner', 'branch_manager', 'loan_officer'].includes(roleSlug);
+  const canDeleteCustomer =
+    can('customers', 'delete') &&
+    ['super_admin', 'platform_super_admin', 'business_owner'].includes(roleSlug);
+
+  const [portalCreds, setPortalCreds] = useState(null);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalError, setPortalError] = useState('');
+  const [copiedPortalCreds, setCopiedPortalCreds] = useState(false);
 
   useEffect(() => {
     loadCustomers();
@@ -41,51 +55,127 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
     }
   }
 
-  async function handleCreate(e) {
-    e.preventDefault();
-    await apiFetch('/customers', {
-      method: 'POST',
-      body: JSON.stringify(form),
-    });
-    setShowAdd(false);
-    setForm({
-      full_name: '',
-      tamil_name: '',
-      phone: '',
-      whatsapp_number: '',
-      city: 'Chennai',
-      address: '',
-      kyc_type: 'Aadhaar',
-      kyc_number: '',
-      kyc_verified: true,
-      preferred_language: 'ta',
-      notes: '',
-    });
-    loadCustomers();
-    if (onCustomerCreated) onCustomerCreated();
-  }
-
   async function openDetail(id) {
     const data = await apiFetch(`/customers/${id}`);
     setDetail(data);
   }
 
+  async function handleProvisionPortal(customerId) {
+    setPortalBusy(true);
+    setPortalError('');
+    try {
+      const res = await apiFetch(`/customers/${customerId}/portal-access`, {
+        method: 'POST',
+      });
+      setPortalCreds(res);
+      setCopiedPortalCreds(false);
+      await openDetail(customerId);
+    } catch (err) {
+      setPortalError(err.message);
+    } finally {
+      setPortalBusy(false);
+    }
+  }
+
+  async function handleSaveEditCustomer(e) {
+    e.preventDefault();
+    if (!editTarget) return;
+    setEditError('');
+
+    let payload;
+    if (isAgentOnly) {
+      payload = { notes: editForm.notes };
+    } else {
+      const trimmedName = String(editForm.full_name || '').trim().replace(/\s+/g, ' ');
+      if (trimmedName.length < 3 || !/^[A-Za-z][A-Za-z\s.]{2,}$/.test(trimmedName)) {
+        setEditError(
+          lang === 'ta'
+            ? 'முழுப் பெயர் குறைந்தது 3 எழுத்துகள் (ஆங்கில எழுத்துகள் மட்டுமே) இருக்க வேண்டும்.'
+            : 'Full name must be at least 3 characters (letters, spaces, or dots only).'
+        );
+        return;
+      }
+      let digits = String(editForm.phone || '').trim().replace(/[\s\-()]/g, '');
+      if (digits.startsWith('+91')) digits = digits.slice(3);
+      else if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+      else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+      if (!/^[6-9]\d{9}$/.test(digits)) {
+        setEditError(
+          lang === 'ta'
+            ? '6-9 இல் தொடங்கும் சரியான 10 இலக்க இந்திய மொபைல் எண்ணை உள்ளிடவும்.'
+            : 'Enter a valid 10-digit Indian mobile number starting with 6-9.'
+        );
+        return;
+      }
+      payload = {
+        full_name: trimmedName,
+        tamil_name: String(editForm.tamil_name || '').trim(),
+        phone: digits,
+        city: editForm.city,
+        address: editForm.address,
+        notes: editForm.notes,
+      };
+    }
+
+    setSavingEdit(true);
+    try {
+      await apiFetch(`/customers/${editTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      const updatedId = editTarget.id;
+      setEditTarget(null);
+      await loadCustomers();
+      if (detail?.customer?.id === updatedId) {
+        await openDetail(updatedId);
+      }
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleConfirmReasonAction(reason) {
+    if (!reasonAction) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const { mode, customer } = reasonAction;
+      if (mode === 'delete') {
+        await apiFetch(`/customers/${customer.id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ reason }),
+        });
+        if (detail?.customer?.id === customer.id) setDetail(null);
+      } else if (mode === 'portal_disable' || mode === 'portal_enable') {
+        await apiFetch(`/customers/${customer.id}/portal-access/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: mode === 'portal_enable', reason }),
+        });
+        if (detail?.customer?.id === customer.id) {
+          await openDetail(customer.id);
+        }
+      } else {
+        await apiFetch(`/customers/${customer.id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: mode === 'reactivate', reason }),
+        });
+        if (detail?.customer?.id === customer.id) {
+          await openDetail(customer.id);
+        }
+      }
+      setReasonAction(null);
+      await loadCustomers();
+    } catch (err) {
+      setDeleteError(err.message);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
     <div className="grid-12">
-      <div className="col-12 page-header">
-        <div>
-          <h1 className="page-title tamil-text">{t.nav.customers}</h1>
-        </div>
-        {can('customers', 'create') && (
-          <div className="page-actions">
-            <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
-              <UserPlus size={16} strokeWidth={2} />
-              {t.actions.addCustomer}
-            </button>
-          </div>
-        )}
-      </div>
-
       <div className="col-12 card card-flush">
         <div className="table-toolbar">
           <form
@@ -109,11 +199,19 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
               {lang === 'ta' ? 'தேடு' : 'Search'}
             </button>
           </form>
-          {!loading && (
-            <span className="pill-meta">
-              {customers.length} {lang === 'ta' ? 'வாடிக்கையாளர்கள்' : 'customers'}
-            </span>
-          )}
+          <div className="row row-gap-2 row-wrap">
+            {!loading && (
+              <span className="pill-meta">
+                {customers.length} {lang === 'ta' ? 'வாடிக்கையாளர்கள்' : 'customers'}
+              </span>
+            )}
+            {can('customers', 'create') && (
+              <button className="btn btn-primary" onClick={onOpenAddCustomer}>
+                <UserPlus size={16} strokeWidth={2} />
+                {t.actions.addCustomer}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -139,10 +237,31 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
                   <div className="muted tamil-text text-sm">{c.tamil_name}</div>
                 )}
               </div>
-              <span className={`badge ${c.kyc_verified ? 'badge-paid' : 'badge-warning'}`}>
-                {c.kyc_verified ? <ShieldCheck size={12} /> : <ShieldAlert size={12} />}
-                {c.kyc_verified ? (lang === 'ta' ? 'KYC சரி' : 'KYC Verified') : (lang === 'ta' ? 'KYC நிலுவை' : 'Pending KYC')}
-              </span>
+              {(() => {
+                const kycStatus = c.kyc_status || (c.kyc_verified ? 'verified' : 'pending');
+                if (kycStatus === 'verified') {
+                  return (
+                    <span className="badge badge-paid">
+                      <ShieldCheck size={12} />
+                      {lang === 'ta' ? 'KYC சரி' : 'KYC Verified'}
+                    </span>
+                  );
+                }
+                if (kycStatus === 'rejected') {
+                  return (
+                    <span className="badge badge-overdue">
+                      <ShieldAlert size={12} />
+                      {lang === 'ta' ? 'KYC நிராகரிப்பு' : 'KYC Rejected'}
+                    </span>
+                  );
+                }
+                return (
+                  <span className="badge badge-warning">
+                    <ShieldAlert size={12} />
+                    {lang === 'ta' ? 'KYC நிலுவை' : 'KYC Pending'}
+                  </span>
+                );
+              })()}
             </div>
 
             <div className="row row-gap-3 text-sm muted" style={{ marginBottom: 14 }}>
@@ -162,13 +281,15 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
               <div className="stack" style={{ gap: 2, textAlign: 'right' }}>
                 <div className="split-label">{lang === 'ta' ? 'நம்பகம்' : 'Trust'}</div>
                 <div className="tabular font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {c.trust_score}/100
+                  {c.trust_score === null || c.trust_score === undefined
+                    ? (lang === 'ta' ? 'புதியது' : 'New')
+                    : `${c.trust_score}/100`}
                 </div>
               </div>
             </div>
             <div style={{ marginTop: 10 }}>
               <ProgressBar
-                value={c.trust_score}
+                value={c.trust_score ?? 0}
                 max={100}
                 color="var(--text-muted)"
                 height={3}
@@ -178,87 +299,97 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
         ))
       )}
 
-      {/* Add Customer Modal */}
-      {showAdd && (
-        <div className="modal-backdrop" onClick={() => setShowAdd(false)}>
-          <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <h2 className="modal-title">
-                  <UserPlus size={20} style={{ color: 'var(--primary)', verticalAlign: '-4px', marginRight: 6 }} />
-                  {t.actions.addCustomer}
-                </h2>
-              </div>
-              <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setShowAdd(false)}><X size={16} /></button>
-            </div>
-            <form onSubmit={handleCreate}>
-              <div className="grid-12" style={{ gap: 12 }}>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'பெயர் (ஆங்கிலம்) *' : 'Full Name (English) *'}</label>
-                  <input className="input" required value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label tamil-text">பெயர் (Tamil Name)</label>
-                  <input className="input tamil-text" value={form.tamil_name} onChange={(e) => setForm({ ...form, tamil_name: e.target.value })} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'தொலைபேசி எண் *' : 'Phone Number *'}</label>
-                  <input className="input" required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'WhatsApp எண்' : 'WhatsApp Number'}</label>
-                  <input className="input" value={form.whatsapp_number} onChange={(e) => setForm({ ...form, whatsapp_number: e.target.value })} placeholder={lang === 'ta' ? 'காலியாக இருந்தால் தொலைபேசி எண்' : 'Same as phone if blank'} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'நகரம்' : 'City'}</label>
-                  <input className="input" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} />
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'விருப்ப மொழி' : 'Preferred Language'}</label>
-                  <select className="select" value={form.preferred_language} onChange={(e) => setForm({ ...form, preferred_language: e.target.value })}>
-                    <option value="ta">Tamil (தமிழ்)</option>
-                    <option value="en">English</option>
-                    <option value="bilingual">Bilingual (EN + TA)</option>
-                  </select>
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'KYC வகை' : 'KYC Type'}</label>
-                  <select className="select" value={form.kyc_type} onChange={(e) => setForm({ ...form, kyc_type: e.target.value })}>
-                    <option value="Aadhaar">Aadhaar</option>
-                    <option value="PAN">PAN</option>
-                    <option value="Voter ID">Voter ID</option>
-                  </select>
-                </div>
-                <div className="col-6 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'KYC எண்' : 'KYC Number'}</label>
-                  <input className="input" value={form.kyc_number} onChange={(e) => setForm({ ...form, kyc_number: e.target.value })} />
-                </div>
-                <div className="col-12 form-group">
-                  <label className="form-label">{lang === 'ta' ? 'முகவரி' : 'Address'}</label>
-                  <input className="input" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
-                </div>
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={() => setShowAdd(false)}>{lang === 'ta' ? 'ரத்து' : 'Cancel'}</button>
-                <button type="submit" className="btn btn-primary">{lang === 'ta' ? 'சேமி' : 'Save Customer'}</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* Customer 360 Ledger Modal */}
       {detail && (
         <div className="modal-backdrop" onClick={() => setDetail(null)}>
           <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <div>
-                <h2 className="modal-title">{detail.customer.full_name}</h2>
+                <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span>{detail.customer.full_name}</span>
+                  {(() => {
+                    const kycStatus = detail.customer.kyc_status || (detail.customer.kyc_verified ? 'verified' : 'pending');
+                    if (kycStatus === 'verified') {
+                      return <span className="badge badge-dot badge-active">{lang === 'ta' ? 'KYC சரி' : 'KYC Verified'}</span>;
+                    }
+                    if (kycStatus === 'rejected') {
+                      return <span className="badge badge-dot badge-overdue">{lang === 'ta' ? 'KYC நிராகரிப்பு' : 'KYC Rejected'}</span>;
+                    }
+                    return <span className="badge badge-dot badge-pending">{lang === 'ta' ? 'KYC நிலுவை' : 'KYC Pending'}</span>;
+                  })()}
+                </h2>
                 <div className="modal-subtitle tamil-text">
-                  {detail.customer.tamil_name} • {detail.customer.customer_code} • {detail.customer.phone}
+                  {detail.customer.tamil_name ? `${detail.customer.tamil_name} • ` : ''}
+                  {detail.customer.customer_code} • {detail.customer.phone}
+                  {' • '}
+                  {lang === 'ta' ? 'நம்பகம்:' : 'Trust:'}{' '}
+                  {detail.customer.trust_score === null || detail.customer.trust_score === undefined
+                    ? (lang === 'ta' ? 'புதியது' : 'New')
+                    : `${detail.customer.trust_score}/100`}
                 </div>
               </div>
-              <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setDetail(null)}><X size={16} /></button>
+              <div className="row row-gap-2">
+                {canEditCustomer && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setEditTarget(detail.customer);
+                      setEditForm({
+                        full_name: detail.customer.full_name || '',
+                        tamil_name: detail.customer.tamil_name || '',
+                        phone: detail.customer.phone || '',
+                        city: detail.customer.city || '',
+                        address: detail.customer.address || '',
+                        notes: detail.customer.notes || '',
+                      });
+                      setEditError('');
+                    }}
+                  >
+                    <Pencil size={14} />
+                    {lang === 'ta' ? 'திருத்து' : 'Edit'}
+                  </button>
+                )}
+                {canDeleteCustomer && detail.customer.can_hard_delete === true && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={() => {
+                      setReasonAction({ mode: 'delete', customer: detail.customer });
+                      setDeleteError('');
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    {lang === 'ta' ? 'நீக்கு' : 'Delete'}
+                  </button>
+                )}
+                {canDeleteCustomer && detail.customer.can_hard_delete === false && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    title={
+                      lang === 'ta'
+                        ? 'கடன்/வசூல் வரலாறு உள்ளதால் முடக்க மட்டுமே முடியும்'
+                        : 'Has loan/payment history — deactivate instead of deleting'
+                    }
+                    onClick={() => {
+                      const active = detail.customer.is_active !== false;
+                      setReasonAction({
+                        mode: active ? 'deactivate' : 'reactivate',
+                        customer: detail.customer,
+                      });
+                      setDeleteError('');
+                    }}
+                  >
+                    {detail.customer.is_active !== false ? <UserX size={14} /> : <UserCheck size={14} />}
+                    {detail.customer.is_active !== false
+                      ? (lang === 'ta' ? 'முடக்கு' : 'Deactivate')
+                      : (lang === 'ta' ? 'செயல்படுத்து' : 'Reactivate')}
+                  </button>
+                )}
+                <button className="btn btn-secondary btn-sm btn-icon" onClick={() => setDetail(null)}><X size={16} /></button>
+              </div>
             </div>
 
             <h3 className="text-lg" style={{ margin: '12px 0 8px' }}>
@@ -304,8 +435,293 @@ export default function CustomersView({ lang, refreshKey, onCustomerCreated }) {
               ))}
               {detail.communications.length === 0 && <div className="muted text-sm">{lang === 'ta' ? 'தொடர்புகள் இல்லை.' : 'No communications logged yet.'}</div>}
             </div>
+
+            {/* Customer Portal Access Section */}
+            {canProvisionPortal && (
+              <div
+                style={{
+                  marginTop: 18,
+                  padding: '14px 16px',
+                  borderRadius: 'var(--radius)',
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div className="row row-between row-wrap row-gap-2" style={{ marginBottom: 8 }}>
+                  <div className="row row-gap-2">
+                    <KeyRound size={16} style={{ color: 'var(--primary)' }} />
+                    <strong className="text-md tamil-text">
+                      {lang === 'ta' ? 'வாடிக்கையாளர் போர்ட்டல் அணுகல்' : 'Customer Portal Access'}
+                    </strong>
+                    {detail.portal_account ? (
+                      <span className={`badge badge-dot ${detail.portal_account.is_active ? 'badge-active' : 'badge-overdue'}`}>
+                        {detail.portal_account.is_active
+                          ? (lang === 'ta' ? 'செயலில்' : 'Active')
+                          : (lang === 'ta' ? 'முடக்கப்பட்டது' : 'Disabled')}
+                      </span>
+                    ) : (
+                      <span className="pill-meta">{lang === 'ta' ? 'செயல்படுத்தப்படவில்லை' : 'Not Enabled'}</span>
+                    )}
+                  </div>
+                  <div className="row row-gap-2 row-wrap">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={portalBusy}
+                      onClick={() => handleProvisionPortal(detail.customer.id)}
+                    >
+                      <KeyRound size={13} />
+                      {detail.portal_account
+                        ? (lang === 'ta' ? 'தற்காலிக கடவுச்சொல் மீட்டமை' : 'Reset Temp Password')
+                        : (lang === 'ta' ? 'போர்ட்டல் உள்நுழைவு இயக்கு' : 'Enable Portal Login')}
+                    </button>
+                    {detail.portal_account && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        disabled={portalBusy}
+                        onClick={() => {
+                          setReasonAction({
+                            mode: detail.portal_account.is_active ? 'portal_disable' : 'portal_enable',
+                            customer: detail.customer,
+                          });
+                          setDeleteError('');
+                        }}
+                      >
+                        {detail.portal_account.is_active
+                          ? (lang === 'ta' ? 'அணுகலை முடக்கு' : 'Disable Access')
+                          : (lang === 'ta' ? 'அணுகலை இயக்கு' : 'Re-enable Access')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {portalError && (
+                  <div className="alert alert-danger" style={{ marginTop: 8 }}>
+                    <AlertTriangle size={14} />
+                    <span>{portalError}</span>
+                  </div>
+                )}
+                {detail.portal_account && (
+                  <div className="text-xs muted">
+                    {lang === 'ta' ? 'உள்நுழைவு எண்:' : 'Login Phone:'} <strong>{detail.portal_account.login_phone}</strong>
+                    {detail.portal_account.must_change_password && (
+                      <> • {lang === 'ta' ? 'முதல் உள்நுழைவில் கடவுச்சொல் மாற்ற வேண்டும்' : 'Pending first-login password change'}</>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
+      )}
+
+      {/* Edit Customer Modal */}
+      {editTarget && (
+        <div className="modal-backdrop" onClick={() => setEditTarget(null)}>
+          <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title tamil-text">
+                  {isAgentOnly
+                    ? (lang === 'ta' ? 'பின்தொடர்தல் குறிப்பு திருத்து' : 'Update Follow-up Notes')
+                    : (lang === 'ta' ? 'வாடிக்கையாளர் விவரம் திருத்து' : 'Edit Customer')}
+                </h2>
+                <div className="modal-subtitle">{editTarget.customer_code}</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setEditTarget(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditCustomer}>
+              {editError && (
+                <div className="alert alert-danger" style={{ marginBottom: 12 }}>
+                  <AlertTriangle size={16} />
+                  <span>{editError}</span>
+                </div>
+              )}
+              <div className="grid-12" style={{ gap: 12, marginBottom: 12 }}>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'பெயர் (ஆங்கிலம்)' : 'Full Name (English)'}</label>
+                  <input
+                    className="input"
+                    disabled={isAgentOnly}
+                    required={!isAgentOnly}
+                    value={editForm.full_name}
+                    onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })}
+                  />
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label tamil-text">பெயர் (Tamil Name)</label>
+                  <input
+                    className="input tamil-text"
+                    disabled={isAgentOnly}
+                    value={editForm.tamil_name}
+                    onChange={(e) => setEditForm({ ...editForm, tamil_name: e.target.value })}
+                  />
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'தொலைபேசி எண்' : 'Phone Number'}</label>
+                  <input
+                    className="input"
+                    disabled={isAgentOnly}
+                    required={!isAgentOnly}
+                    value={editForm.phone}
+                    onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                  />
+                </div>
+                <div className="col-6 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'நகரம்' : 'City'}</label>
+                  <input
+                    className="input"
+                    disabled={isAgentOnly}
+                    value={editForm.city}
+                    onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
+                  />
+                </div>
+                <div className="col-12 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'முகவரி' : 'Address'}</label>
+                  <input
+                    className="input"
+                    disabled={isAgentOnly}
+                    value={editForm.address}
+                    onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                  />
+                </div>
+                <div className="col-12 form-group">
+                  <label className="form-label">{lang === 'ta' ? 'குறிப்புகள் / பின்தொடர்தல்' : 'Notes / Follow-up'}</label>
+                  <input
+                    className="input"
+                    value={editForm.notes}
+                    onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="text-xs muted" style={{ marginBottom: 14 }}>
+                {lang === 'ta'
+                  ? 'KYC நிலை மற்றும் நம்பக மதிப்பெண் சரிபார்ப்பு மற்றும் வசூல் வரலாற்றிலிருந்து தானாக கணக்கிடப்படும்.'
+                  : 'KYC Status and Trust Score are derived automatically from Verifications and Payment History.'}
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setEditTarget(null)} disabled={savingEdit}>
+                  {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingEdit}>
+                  {savingEdit ? (lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...') : (lang === 'ta' ? 'சேமி' : 'Save Changes')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* One-Time Temporary Portal Credentials Modal */}
+      {portalCreds && (
+        <div className="modal-backdrop" onClick={() => setPortalCreds(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title tamil-text">
+                  {lang === 'ta' ? 'வாடிக்கையாளர் போர்ட்டல் விவரங்கள்' : 'Customer Portal Credentials'}
+                </h2>
+                <div className="modal-subtitle">
+                  {lang === 'ta' ? 'ஒரு முறை மட்டும் காட்டப்படும்' : 'Shown once — share securely with the customer'}
+                </div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setPortalCreds(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="stack stack-gap-2" style={{ marginBottom: 16 }}>
+              <div className="list-item row row-between">
+                <span className="muted text-sm">{lang === 'ta' ? 'மொபைல் எண்' : 'Login Phone'}</span>
+                <strong className="tabular">{portalCreds.loginPhone}</strong>
+              </div>
+              <div className="list-item row row-between">
+                <span className="muted text-sm">{lang === 'ta' ? 'தற்காலிக கடவுச்சொல்' : 'Temporary Password'}</span>
+                <strong className="mono">{portalCreds.temporaryPassword}</strong>
+              </div>
+            </div>
+            <p className="text-xs muted tamil-text" style={{ marginBottom: 14 }}>
+              {lang === 'ta'
+                ? 'முதல் உள்நுழைவின் போது வாடிக்கையாளர் புதிய கடவுச்சொல்லை அமைக்க வேண்டும்.'
+                : 'The customer will be required to set a new password on their first login.'}
+            </p>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  navigator.clipboard.writeText(
+                    `FinancePro Customer Portal\nPhone: ${portalCreds.loginPhone}\nTemporary Password: ${portalCreds.temporaryPassword}`
+                  );
+                  setCopiedPortalCreds(true);
+                }}
+              >
+                {copiedPortalCreds ? <Check size={14} /> : <Copy size={14} />}
+                {copiedPortalCreds ? (lang === 'ta' ? 'நகலெடுக்கப்பட்டது' : 'Copied') : (lang === 'ta' ? 'விவரங்களை நகலெடு' : 'Copy Credentials')}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setPortalCreds(null)}>
+                {lang === 'ta' ? 'முடிந்தது' : 'Done'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mandatory Reason Modal for Customer Delete / Deactivate */}
+      {reasonAction && (
+        <ReasonModal
+          lang={lang}
+          title={
+            reasonAction.mode === 'delete'
+              ? (lang === 'ta' ? 'வாடிக்கையாளரை நீக்கவா?' : 'Delete Customer?')
+              : reasonAction.mode === 'portal_disable'
+                ? (lang === 'ta' ? 'போர்ட்டல் அணுகலை முடக்கவா?' : 'Disable Portal Access?')
+                : reasonAction.mode === 'portal_enable'
+                  ? (lang === 'ta' ? 'போர்ட்டல் அணுகலை இயக்கவா?' : 'Re-enable Portal Access?')
+              : reasonAction.mode === 'deactivate'
+                ? (lang === 'ta' ? 'வாடிக்கையாளரை முடக்கவா?' : 'Deactivate Customer?')
+                : (lang === 'ta' ? 'வாடிக்கையாளரை செயல்படுத்தவா?' : 'Reactivate Customer?')
+          }
+          subtitle={`${reasonAction.customer.full_name} (${reasonAction.customer.customer_code})`}
+          description={
+            reasonAction.mode === 'delete'
+              ? (lang === 'ta'
+                  ? 'கடன் மற்றும் வசூல் வரலாறு இல்லாததால் இந்த வாடிக்கையாளரை நிரந்தரமாக நீக்கலாம்.'
+                  : 'This customer has zero loan/payment history and will be permanently deleted.')
+              : reasonAction.mode === 'portal_disable'
+                ? (lang === 'ta'
+                    ? 'வாடிக்கையாளர் போர்ட்டலில் உள்நுழைவது உடனடியாக நிறுத்தப்படும்.'
+                    : 'Customer will immediately be blocked from signing in to the Customer Portal.')
+                : reasonAction.mode === 'portal_enable'
+                  ? (lang === 'ta'
+                      ? 'வாடிக்கையாளர் போர்ட்டல் உள்நுழைவு மீண்டும் அனுமதிக்கப்படும்.'
+                      : 'Customer will be able to sign in to the Customer Portal again.')
+              : reasonAction.mode === 'deactivate'
+                ? (lang === 'ta'
+                    ? 'வாடிக்கையாளர் முடக்கப்படுவார், ஆனால் அனைத்து கடன் & வசூல் வரலாறும் பாதுகாக்கப்படும்.'
+                    : 'Customer will be marked inactive while preserving all loan and payment history.')
+                : (lang === 'ta'
+                    ? 'இந்த வாடிக்கையாளர் மீண்டும் செயல்படுத்தப்படுவார்.'
+                    : 'This will restore active status for this customer.')
+          }
+          confirmLabel={
+            reasonAction.mode === 'delete'
+              ? (lang === 'ta' ? 'நிரந்தரமாக நீக்கு' : 'Delete Customer')
+              : reasonAction.mode === 'portal_disable'
+                ? (lang === 'ta' ? 'அணுகலை முடக்கு' : 'Disable Access')
+                : reasonAction.mode === 'portal_enable'
+                  ? (lang === 'ta' ? 'அணுகலை இயக்கு' : 'Re-enable Access')
+              : reasonAction.mode === 'deactivate'
+                ? (lang === 'ta' ? 'முடக்கு' : 'Deactivate Customer')
+                : (lang === 'ta' ? 'செயல்படுத்து' : 'Reactivate Customer')
+          }
+          confirmTone={reasonAction.mode === 'reactivate' || reasonAction.mode === 'portal_enable' ? 'btn-primary' : 'btn-danger'}
+          busy={deleting}
+          error={deleteError}
+          onClose={() => setReasonAction(null)}
+          onConfirm={handleConfirmReasonAction}
+        />
       )}
     </div>
   );

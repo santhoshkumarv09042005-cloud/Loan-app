@@ -61,10 +61,23 @@ router.get('/workspace', authenticateToken, async (req, res) => {
       ? organization.enabled_modules
       : MODE_DEFAULT_MODULES[organization.operating_mode] || MODE_DEFAULT_MODULES.small;
 
+    const isSuper =
+      req.auth.isSuperAdmin ||
+      ['platform_super_admin', 'super_admin'].includes(req.auth.user.role) ||
+      ['platform_super_admin', 'super_admin'].includes(req.auth.roleSlug);
+
+    let effectivePermSet = req.auth.permissions;
+    let effectivePermList = req.auth.permissionList;
+    if (isSuper) {
+      const allPerms = await query(`SELECT module, action FROM permissions`);
+      effectivePermSet = new Set(allPerms.rows.map((p) => `${p.module}:${p.action}`));
+      effectivePermList = Array.from(effectivePermSet).sort();
+    }
+
     const navigation = buildFilteredNavigation({
       operatingMode: organization.operating_mode,
       enabledModules,
-      permissionsSet: req.auth.permissions,
+      permissionsSet: effectivePermSet,
     });
 
     res.json({
@@ -72,7 +85,10 @@ router.get('/workspace', authenticateToken, async (req, res) => {
         id: req.auth.userId,
         name: req.auth.user.name,
         email: req.auth.user.email,
-        role: req.auth.roleSlug || req.auth.user.role,
+        role: isSuper ? 'super_admin' : req.auth.roleSlug || req.auth.user.role,
+        is_super_admin: isSuper,
+        acting_as_org: Boolean(req.auth.actingAsOrg),
+        support_access: req.auth.supportSession || null,
         branch_id: req.auth.branchId,
         branch_name: req.auth.user.branch_name,
         preferred_lang: req.auth.user.preferred_lang,
@@ -85,8 +101,9 @@ router.get('/workspace', authenticateToken, async (req, res) => {
         enabled_modules: enabledModules,
         currency: organization.currency,
         locale: organization.locale,
+        settings: organization.settings || {},
       },
-      permissions: req.auth.permissionList,
+      permissions: effectivePermList,
       record_scope: req.auth.recordScope,
       approval_limit: req.auth.approvalLimit,
       navigation,

@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { query } from '../db/index.js';
 import { loadAuthContext } from './authz.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'financepro_dev_secret_change_in_production';
@@ -11,10 +12,80 @@ export async function authenticateToken(req, res, next) {
   }
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.tokenType === 'customer') {
+      return res.status(403).json({ error: 'Customer portal tokens cannot access staff endpoints' });
+    }
     const auth = await loadAuthContext(decoded.id);
     if (!auth) {
       return res.status(401).json({ error: 'User no longer exists' });
     }
+    if (auth.deactivated) {
+      return res.status(403).json({ error: 'Account is deactivated. Contact your administrator.' });
+    }
+
+    const isSuper =
+      ['platform_super_admin', 'super_admin'].includes(auth.user?.role) ||
+      ['platform_super_admin', 'super_admin'].includes(auth.roleSlug);
+    if (isSuper) {
+      auth.isSuperAdmin = true;
+      auth.recordScope = 'org';
+      auth.approvalLimit = 1000000000;
+      const headerOrgId = req.headers['x-organization-id'];
+      if (headerOrgId !== undefined && String(headerOrgId).trim() !== '') {
+        const targetOrgId = Number(headerOrgId);
+        if (!Number.isInteger(targetOrgId) || targetOrgId <= 0) {
+          return res.status(400).json({ error: 'Invalid X-Organization-Id header' });
+        }
+        const orgCheck = await query('SELECT id FROM organizations WHERE id = $1', [targetOrgId]);
+        if (!orgCheck.rows[0]) {
+          return res.status(404).json({ error: 'Target organization not found' });
+        }
+
+        const sessionRes = await query(
+          `SELECT id, scope, expires_at
+           FROM support_access_sessions
+           WHERE super_admin_id = $1
+             AND organization_id = $2
+             AND revoked_at IS NULL
+             AND expires_at > NOW()
+           ORDER BY id DESC
+           LIMIT 1`,
+          [auth.userId, targetOrgId]
+        );
+        const session = sessionRes.rows[0];
+        if (!session) {
+          return res.status(403).json({
+            error: 'Support access session expired or not authorized',
+            code: 'SUPPORT_ACCESS_REQUIRED',
+          });
+        }
+
+        const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+        const isRevokeCall = req.originalUrl?.includes('/support-access/revoke');
+        if (session.scope === 'read_only' && isMutating && !isRevokeCall) {
+          return res.status(403).json({
+            error: 'Read-only support access blocks mutating requests',
+            code: 'SUPPORT_ACCESS_READ_ONLY',
+          });
+        }
+
+        auth.organizationId = targetOrgId;
+        auth.actingAsOrg = true;
+        auth.supportSessionId = session.id;
+        auth.supportSession = {
+          session_id: session.id,
+          organization_id: targetOrgId,
+          scope: session.scope,
+          expires_at: session.expires_at,
+        };
+        const brRes = await query(
+          'SELECT id FROM branches WHERE organization_id = $1 ORDER BY id ASC LIMIT 1',
+          [targetOrgId]
+        );
+        auth.branchId = brRes.rows[0]?.id ?? null;
+      }
+    }
+
     req.auth = auth;
     req.user = {
       id: auth.userId,
@@ -22,7 +93,7 @@ export async function authenticateToken(req, res, next) {
       branch_id: auth.branchId,
       email: auth.user.email,
       name: auth.user.name,
-      role: auth.roleSlug || auth.user.role,
+      role: isSuper ? 'super_admin' : auth.roleSlug || auth.user.role,
       branch_name: auth.user.branch_name,
     };
     next();
@@ -34,6 +105,7 @@ export async function authenticateToken(req, res, next) {
 export function signToken(user) {
   return jwt.sign(
     {
+      tokenType: 'staff',
       id: user.id,
       organization_id: user.organization_id,
       branch_id: user.branch_id ?? null,
@@ -45,4 +117,55 @@ export function signToken(user) {
     JWT_SECRET,
     { expiresIn: '7d' }
   );
+}
+
+export function signCustomerToken(account) {
+  return jwt.sign(
+    {
+      tokenType: 'customer',
+      accountId: account.id,
+      customerId: account.customer_id,
+      organizationId: account.organization_id,
+      mustChangePassword: Boolean(account.must_change_password),
+    },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+}
+
+export async function requireCustomerAuth(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+  if (!token) {
+    return res.status(401).json({ error: 'Customer authentication required' });
+  }
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.tokenType !== 'customer') {
+      return res.status(403).json({ error: 'Only customer portal tokens are permitted here' });
+    }
+    const { rows } = await query(
+      `SELECT id, organization_id, customer_id, login_phone, must_change_password, is_active
+       FROM customer_portal_accounts
+       WHERE id = $1 AND customer_id = $2 AND organization_id = $3`,
+      [decoded.accountId, decoded.customerId, decoded.organizationId]
+    );
+    const account = rows[0];
+    if (!account) {
+      return res.status(401).json({ error: 'Customer portal account not found' });
+    }
+    if (account.is_active === false) {
+      return res.status(403).json({ error: 'Portal access is disabled. Contact your branch.' });
+    }
+    req.customerAuth = {
+      accountId: account.id,
+      customerId: account.customer_id,
+      organizationId: account.organization_id,
+      loginPhone: account.login_phone,
+      mustChangePassword: Boolean(account.must_change_password),
+    };
+    next();
+  } catch {
+    return res.status(403).json({ error: 'Invalid or expired customer token' });
+  }
 }

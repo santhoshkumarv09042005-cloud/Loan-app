@@ -96,6 +96,9 @@ export async function initDatabase() {
       INSERT INTO permissions (module, action, description) VALUES
         ('employees', 'view', 'View staff and user accounts'),
         ('employees', 'create', 'Provision new staff and user accounts'),
+        ('employees', 'update', 'Activate or deactivate staff accounts'),
+        ('employees', 'delete', 'Delete zero-activity staff accounts'),
+        ('customers', 'delete', 'Delete zero-history customer records'),
         ('loan_products', 'view', 'View loan product templates'),
         ('loan_products', 'create', 'Create loan product templates'),
         ('loan_products', 'edit', 'Update loan product templates'),
@@ -107,7 +110,8 @@ export async function initDatabase() {
       SELECT r.id, p.id
       FROM roles r
       JOIN permissions p ON (
-        (p.module = 'employees' AND p.action IN ('view', 'create'))
+        (p.module = 'employees' AND p.action IN ('view', 'create', 'update', 'delete'))
+        OR (p.module = 'customers' AND p.action = 'delete')
         OR (p.module = 'loan_products' AND p.action IN ('view', 'create', 'edit'))
         OR (p.module = 'loans' AND p.action = 'edit')
       )
@@ -129,8 +133,19 @@ export async function initDatabase() {
       INSERT INTO role_permissions (role_id, permission_id)
       SELECT r.id, p.id
       FROM roles r
+      JOIN permissions p ON (
+        (p.module = 'loan_products' AND p.action = 'view')
+        OR (p.module = 'customers' AND p.action = 'edit')
+      )
+      WHERE r.slug = 'collection_agent'
+      ON CONFLICT (role_id, permission_id) DO NOTHING
+    `);
+    await activePool.query(`
+      INSERT INTO role_permissions (role_id, permission_id)
+      SELECT r.id, p.id
+      FROM roles r
       JOIN permissions p ON (p.module = 'loan_products' AND p.action = 'view')
-      WHERE r.slug IN ('collection_agent', 'auditor')
+      WHERE r.slug = 'auditor'
       ON CONFLICT (role_id, permission_id) DO NOTHING
     `);
 
@@ -230,12 +245,13 @@ export async function seedOrganizationRoles(pool, organizationId) {
     {
       name: 'Collection Agent',
       slug: 'collection_agent',
-      record_scope: 'own',
+      record_scope: 'assigned',
       approval_limit: 0,
       is_system: true,
       perms: [
         ['dashboard', 'view'],
         ['customers', 'view'],
+        ['customers', 'edit'],
         ['loans', 'view'],
         ['loan_products', 'view'],
         ['payments', 'view'],
@@ -254,6 +270,7 @@ export async function seedOrganizationRoles(pool, organizationId) {
       perms: [
         ['dashboard', 'view'],
         ['customers', 'view'],
+        ['customers', 'edit'],
         ['loans', 'view'],
         ['loan_products', 'view'],
         ['payments', 'view'],

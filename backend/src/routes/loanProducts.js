@@ -93,6 +93,10 @@ router.post('/', authenticateToken, requirePermission('loan_products', 'create')
 
 router.patch('/:id', authenticateToken, requirePermission('loan_products', 'edit'), async (req, res) => {
   try {
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (!['platform_super_admin', 'super_admin', 'business_owner'].includes(roleSlug)) {
+      return res.status(403).json({ error: 'Only Super Admin or Business Owner can edit loan products' });
+    }
     const { id } = req.params;
     const beforeRes = await query(
       'SELECT * FROM loan_products WHERE id = $1 AND organization_id = $2',

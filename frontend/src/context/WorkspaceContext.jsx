@@ -1,12 +1,28 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { ShieldAlert } from 'lucide-react';
-import { apiFetch, getToken, setToken } from '../api/client';
+import { apiFetch, getToken, setToken, getActiveManagedOrg, setActiveManagedOrg } from '../api/client';
 import { translations } from '../i18n/translations';
 
 const WorkspaceContext = createContext(null);
 
+const READ_ONLY_ALLOWED_ACTIONS = new Set(['view', 'export']);
+
+export function canPerformWrite(user, activeManagedOrg) {
+  if (!user) return false;
+  const isSuper = user.is_super_admin || ['platform_super_admin', 'super_admin'].includes(user.role);
+  if (isSuper && activeManagedOrg?.id && activeManagedOrg?.scope === 'read_only') {
+    return false;
+  }
+  if (user.role === 'auditor') {
+    return false;
+  }
+  return true;
+}
+
 export function WorkspaceProvider({ children }) {
   const [workspace, setWorkspace] = useState(null);
+  const [activeManagedOrg, setActiveManagedOrgState] = useState(() => getActiveManagedOrg());
+  const [supportNotice, setSupportNotice] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [forbidden, setForbidden] = useState(false);
@@ -50,11 +66,65 @@ export function WorkspaceProvider({ children }) {
 
   const clearWorkspace = useCallback(() => {
     setToken(null);
+    setActiveManagedOrg(null);
+    setActiveManagedOrgState(null);
     setWorkspace(null);
     setError(null);
     setForbidden(false);
     setLoading(false);
   }, []);
+
+  const enterManagedOrg = useCallback(
+    async (org, { reason, scope = 'read_only', duration_minutes = 30 } = {}) => {
+      const session = await apiFetch(`/organizations/${org.id}/support-access`, {
+        method: 'POST',
+        body: JSON.stringify({ reason, scope, duration_minutes }),
+      });
+      setSupportNotice('');
+      setActiveManagedOrg({
+        ...org,
+        session_id: session.session_id,
+        scope: session.scope,
+        expires_at: session.expires_at,
+        reason: session.reason,
+      });
+      setActiveManagedOrgState(getActiveManagedOrg());
+      return refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  const exitManagedOrg = useCallback(
+    async (noticeMsg = '') => {
+      const current = getActiveManagedOrg();
+      if (current?.id) {
+        try {
+          await apiFetch(`/organizations/${current.id}/support-access/revoke`, {
+            method: 'POST',
+            body: JSON.stringify({ reason: noticeMsg || 'Super Admin exited support session' }),
+          });
+        } catch {
+          // Ignore if already expired or revoked
+        }
+      }
+      setActiveManagedOrg(null);
+      setActiveManagedOrgState(null);
+      if (noticeMsg) setSupportNotice(noticeMsg);
+      return refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  useEffect(() => {
+    function onSupportExpired(e) {
+      setActiveManagedOrg(null);
+      setActiveManagedOrgState(null);
+      setSupportNotice(e?.detail?.error || 'Support access session expired or was revoked.');
+      refreshWorkspace();
+    }
+    window.addEventListener('fp:support-access-expired', onSupportExpired);
+    return () => window.removeEventListener('fp:support-access-expired', onSupportExpired);
+  }, [refreshWorkspace]);
 
   const permissionSet = useMemo(
     () => new Set(workspace?.permissions || []),
@@ -66,12 +136,20 @@ export function WorkspaceProvider({ children }) {
     [workspace?.organization?.enabled_modules]
   );
 
+  const isReadOnlyMode = useMemo(
+    () => Boolean(workspace?.user) && !canPerformWrite(workspace.user, activeManagedOrg),
+    [workspace?.user, activeManagedOrg]
+  );
+
   const can = useCallback(
     (module, action) => {
       if (!workspace) return false;
+      if (isReadOnlyMode && !READ_ONLY_ALLOWED_ACTIONS.has(action)) {
+        return false;
+      }
       return permissionSet.has(`${module}:${action}`);
     },
-    [workspace, permissionSet]
+    [workspace, permissionSet, isReadOnlyMode]
   );
 
   const isModuleEnabled = useCallback(
@@ -98,10 +176,17 @@ export function WorkspaceProvider({ children }) {
       forbidden,
       can,
       isModuleEnabled,
+      isReadOnlyMode,
+      canMutate: !isReadOnlyMode,
+      activeManagedOrg,
+      supportNotice,
+      clearSupportNotice: () => setSupportNotice(''),
+      enterManagedOrg,
+      exitManagedOrg,
       refreshWorkspace,
       clearWorkspace,
     }),
-    [workspace, loading, error, forbidden, can, isModuleEnabled, refreshWorkspace, clearWorkspace]
+    [workspace, loading, error, forbidden, isReadOnlyMode, supportNotice, activeManagedOrg, can, isModuleEnabled, enterManagedOrg, exitManagedOrg, refreshWorkspace, clearWorkspace]
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

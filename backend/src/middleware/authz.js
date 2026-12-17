@@ -14,13 +14,16 @@ const SCOPE_RANK = {
  */
 export async function loadAuthContext(userId) {
   const userRes = await query(
-    `SELECT id, organization_id, branch_id, region_name, name, email, role, branch_name, preferred_lang
+    `SELECT id, organization_id, branch_id, region_name, name, email, role, branch_name, preferred_lang, is_active
      FROM users
      WHERE id = $1`,
     [userId]
   );
   const user = userRes.rows[0];
   if (!user) return null;
+  if (user.is_active === false) {
+    return { deactivated: true, userId: user.id };
+  }
 
   // Load active (non-expired) role assignments for this user within their organization
   const rolesRes = await query(
@@ -89,6 +92,13 @@ export function requirePermission(module, action) {
   return (req, res, next) => {
     if (!req.auth || !req.auth.organizationId) {
       return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (
+      req.auth.isSuperAdmin ||
+      ['platform_super_admin', 'super_admin'].includes(req.auth.user?.role) ||
+      ['platform_super_admin', 'super_admin'].includes(req.auth.roleSlug)
+    ) {
+      return next();
     }
     if (!req.auth.permissions || !req.auth.permissions.has(key)) {
       return res.status(403).json({

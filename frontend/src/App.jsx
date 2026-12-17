@@ -28,6 +28,7 @@ import { translations } from './i18n/translations';
 import { useWorkspace, RequirePermission } from './context/WorkspaceContext';
 import { ThemeToggle, useTheme } from './context/ThemeContext';
 import AuthScreen from './components/AuthScreen';
+import CustomerPortalView from './components/CustomerPortalView';
 import DashboardView from './components/DashboardView';
 import LoansView from './components/LoansView';
 import CustomersView from './components/CustomersView';
@@ -36,13 +37,18 @@ import CommHubView from './components/CommHubView';
 import CalculatorView from './components/CalculatorView';
 import ReportsView from './components/ReportsView';
 import WorkspaceSettingsView from './components/WorkspaceSettingsView';
+import OrganizationsView from './components/OrganizationsView';
+import PlatformDashboardView from './components/PlatformDashboardView';
+import PlatformSystemSettingsView from './components/PlatformSystemSettingsView';
 import AuditLogsView from './components/AuditLogsView';
 import CreateLoanModal from './components/CreateLoanModal';
 import RecordPaymentModal from './components/RecordPaymentModal';
+import AddCustomerModal from './components/AddCustomerModal';
 import { Avatar, Breadcrumb } from './components/ui';
 
 const NAV_ICON_MAP = {
   dashboard: LayoutDashboard,
+  organizations: Building2,
   loans: FileSpreadsheet,
   customers: Users,
   payments: IndianRupee,
@@ -53,6 +59,34 @@ const NAV_ICON_MAP = {
   audit: Shield,
   settings: Settings,
 };
+
+const ROLE_NAV_ALLOWLIST = {
+  super_admin: ['platform_dashboard', 'organizations', 'audit', 'settings'],
+  business_owner: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
+  branch_manager: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches'],
+  loan_officer: ['dashboard', 'customers', 'loans', 'calculator'],
+  collection_agent: ['dashboard', 'customers', 'loans', 'payments', 'communications'],
+  auditor: ['dashboard', 'customers', 'loans', 'payments', 'reports', 'audit'],
+};
+
+function getRoleNavLabel(itemId, role, lang, tNav, fallbackLabel) {
+  if (role === 'branch_manager' && itemId === 'branches') {
+    return lang === 'ta' ? 'கிளை குழு' : 'Branch Team';
+  }
+  if (role === 'collection_agent') {
+    if (itemId === 'customers') return lang === 'ta' ? 'என் வாடிக்கையாளர்கள்' : 'My Customers';
+    if (itemId === 'loans') return lang === 'ta' ? 'என் கடன்கள்' : 'My Loans';
+  }
+  return tNav[itemId] || fallbackLabel;
+}
+
+function getEffectiveRole(user) {
+  if (!user) return '';
+  if (user.is_super_admin || ['platform_super_admin', 'super_admin'].includes(user.role)) {
+    return 'super_admin';
+  }
+  return user.role || '';
+}
 
 export default function App() {
   const {
@@ -65,12 +99,25 @@ export default function App() {
     forbidden,
     error: workspaceError,
     can,
+    isReadOnlyMode,
+    activeManagedOrg,
+    supportNotice,
+    clearSupportNotice,
+    exitManagedOrg,
     refreshWorkspace,
     clearWorkspace,
   } = useWorkspace();
 
   const [dbEngine, setDbEngine] = useState('PostgreSQL');
   const [lang, setLang] = useState('en');
+  const [customerSession, setCustomerSession] = useState(() => {
+    try {
+      const raw = localStorage.getItem('financepro_customer_session');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
   const [activeTab, setActiveTab] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -83,11 +130,14 @@ export default function App() {
   const { theme, setTheme } = useTheme();
 
   const [showCreateLoan, setShowCreateLoan] = useState(false);
+  const [showAddCustomer, setShowAddCustomer] = useState(false);
   const [paymentModalLoanId, setPaymentModalLoanId] = useState(null);
   const [showRecordPayment, setShowRecordPayment] = useState(false);
+  const [openCreateOrgTick, setOpenCreateOrgTick] = useState(0);
 
   const [commLoanId, setCommLoanId] = useState(null);
   const [commTone, setCommTone] = useState('polite');
+  const [supportRemainingSec, setSupportRemainingSec] = useState(null);
 
   const quickRef = useRef(null);
   const fabRef = useRef(null);
@@ -121,29 +171,147 @@ export default function App() {
 
   const t = translations[lang];
   const overdueCount = dashboardData?.kpis?.overdue_loans || 0;
+  const effectiveRole = getEffectiveRole(user);
+  const isManagingTenant = effectiveRole === 'super_admin' && Boolean(activeManagedOrg?.id);
+  const navRole = isManagingTenant ? 'business_owner' : effectiveRole;
+
+  // Live countdown for time-bound Super Admin support access
+  useEffect(() => {
+    if (!isManagingTenant || !activeManagedOrg?.expires_at) {
+      setSupportRemainingSec(null);
+      return;
+    }
+    const updateCountdown = () => {
+      const diffSec = Math.max(0, Math.floor((new Date(activeManagedOrg.expires_at).getTime() - Date.now()) / 1000));
+      setSupportRemainingSec(diffSec);
+      if (diffSec === 0) {
+        exitManagedOrg(
+          lang === 'ta'
+            ? 'ஆதரவு அணுகல் நேரம் முடிந்துவிட்டது.'
+            : 'Support access session expired.'
+        ).then(() => setActiveTab('organizations'));
+      }
+    };
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 1000);
+    return () => clearInterval(timer);
+  }, [isManagingTenant, activeManagedOrg?.expires_at, exitManagedOrg, lang]);
 
   const navItems = useMemo(() => {
-    return (navigation || []).map((item) => ({
-      id: item.id,
-      label: t.nav[item.id] || item.label,
-      icon: NAV_ICON_MAP[item.id] || LayoutDashboard,
-      badge: item.id === 'loans' && overdueCount > 0 ? overdueCount : null,
-    }));
-  }, [navigation, t.nav, overdueCount]);
+    if (!user) return [];
+    if (navRole === 'super_admin') {
+      return [
+        {
+          id: 'platform_dashboard',
+          label: lang === 'ta' ? 'டாஷ்போர்டு' : 'Dashboard',
+          icon: LayoutDashboard,
+          badge: null,
+        },
+        {
+          id: 'organizations',
+          label: lang === 'ta' ? 'நிறுவனங்கள்' : 'Organizations',
+          icon: Building2,
+          badge: null,
+        },
+        {
+          id: 'audit',
+          label: lang === 'ta' ? 'தள தணிக்கை பதிவுகள்' : 'Platform Audit Logs',
+          icon: Shield,
+          badge: null,
+        },
+        {
+          id: 'settings',
+          label: lang === 'ta' ? 'கணினி அமைப்புகள்' : 'System Settings',
+          icon: Settings,
+          badge: null,
+        },
+      ];
+    }
+
+    const allowed = new Set(ROLE_NAV_ALLOWLIST[navRole] || ROLE_NAV_ALLOWLIST.business_owner);
+    const items = (navigation || [])
+      .filter((item) => allowed.has(item.id))
+      .map((item) => ({
+        id: item.id,
+        label: getRoleNavLabel(item.id, navRole, lang, t.nav, item.label),
+        icon: NAV_ICON_MAP[item.id] || LayoutDashboard,
+        badge: item.id === 'loans' && overdueCount > 0 ? overdueCount : null,
+      }));
+    return items;
+  }, [user, navRole, navigation, t.nav, overdueCount, lang]);
+
+  // Set role-specific default landing view when user logs in / switches workspace
+  useEffect(() => {
+    if (!user) return;
+    setActiveTab(navRole === 'super_admin' ? 'platform_dashboard' : 'dashboard');
+  }, [user?.id, navRole, activeManagedOrg?.id]);
 
   const groupedNav = useMemo(() => {
+    if (navRole === 'super_admin' || navRole === 'auditor') {
+      return { core: navItems, ops: [] };
+    }
     const coreIds = new Set(['dashboard', 'customers', 'loans', 'payments', 'communications', 'calculator']);
     const core = navItems.filter((n) => coreIds.has(n.id));
     const ops = navItems.filter((n) => !coreIds.has(n.id));
     return { core, ops };
-  }, [navItems]);
+  }, [navItems, navRole]);
 
-  // If activeTab is no longer in dynamic navigation, fall back to first available tab
+  const fabActions = useMemo(() => {
+    const operationalTabs = new Set(['dashboard', 'customers', 'loans', 'payments']);
+    if (!user || isReadOnlyMode || navRole === 'super_admin' || navRole === 'auditor' || !operationalTabs.has(activeTab)) {
+      return [];
+    }
+    const allowCustomer = ['business_owner', 'branch_manager', 'loan_officer'].includes(navRole) && can('customers', 'create');
+    const allowLoan = ['business_owner', 'branch_manager', 'loan_officer'].includes(navRole) && can('loans', 'create');
+    const allowPayment = ['business_owner', 'branch_manager', 'collection_agent'].includes(navRole) && can('payments', 'create');
+
+    const actions = [];
+    if (allowCustomer) {
+      actions.push({
+        id: 'add_customer',
+        label: t.actions.addCustomer,
+        icon: UserPlus,
+        onClick: () => {
+          setFabOpen(false);
+          setShowAddCustomer(true);
+        },
+      });
+    }
+    if (allowLoan) {
+      actions.push({
+        id: 'create_loan',
+        label: t.actions.createLoan,
+        icon: FileSpreadsheet,
+        onClick: () => {
+          setFabOpen(false);
+          setShowCreateLoan(true);
+        },
+      });
+    }
+    if (allowPayment) {
+      actions.push({
+        id: 'record_payment',
+        label: t.actions.recordPayment,
+        icon: IndianRupee,
+        onClick: () => {
+          setFabOpen(false);
+          handleOpenRecordPayment(null);
+        },
+      });
+    }
+    return actions;
+  }, [user, isReadOnlyMode, navRole, activeTab, can, t.actions]);
+
+  useEffect(() => {
+    setFabOpen(false);
+  }, [activeTab]);
+
+  // Route Guard: if activeTab is not permitted for the role, redirect to default landing tab
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((n) => n.id === activeTab)) {
-      setActiveTab(navItems[0].id);
+      setActiveTab(navRole === 'super_admin' ? 'platform_dashboard' : navItems[0].id);
     }
-  }, [navItems, activeTab]);
+  }, [navItems, activeTab, navRole]);
 
   function triggerRefresh() {
     setRefreshKey((k) => k + 1);
@@ -230,6 +398,24 @@ export default function App() {
     );
   }
 
+  if (customerSession?.token) {
+    return (
+      <CustomerPortalView
+        session={customerSession}
+        lang={lang}
+        setLang={setLang}
+        onUpdateSession={(next) => {
+          setCustomerSession(next);
+          localStorage.setItem('financepro_customer_session', JSON.stringify(next));
+        }}
+        onSignOut={() => {
+          setCustomerSession(null);
+          localStorage.removeItem('financepro_customer_session');
+        }}
+      />
+    );
+  }
+
   if (!user) {
     return (
       <AuthScreen
@@ -238,6 +424,10 @@ export default function App() {
         onAuthenticated={async (_u, engine) => {
           if (engine) setDbEngine(engine);
           await refreshWorkspace();
+        }}
+        onCustomerAuthenticated={(data) => {
+          setCustomerSession(data);
+          localStorage.setItem('financepro_customer_session', JSON.stringify(data));
         }}
       />
     );
@@ -252,16 +442,31 @@ export default function App() {
         <div className="sidebar-brand">
           <div className="brand-mark">FP</div>
           <div className="brand-text">
-            <div className="brand-name">FinancePro</div>
-            <div className="brand-sub tamil-text">{organization?.name || t.brandSub}</div>
+            <div className="row row-gap-2" style={{ alignItems: 'center' }}>
+              <div className="brand-name">FinancePro</div>
+              {effectiveRole === 'auditor' && (
+                <span className="pill-meta" style={{ fontSize: 9, padding: '1px 6px' }}>
+                  {lang === 'ta' ? 'படிக்க மட்டும்' : 'Read-Only'}
+                </span>
+              )}
+            </div>
+            <div className="brand-sub tamil-text">
+              {navRole === 'super_admin'
+                ? 'Platform Console • Atriowings Technologies'
+                : (organization?.name || t.brandSub)}
+            </div>
           </div>
         </div>
 
         <nav className="sidebar-nav" aria-label="Primary">
           <div className="nav-group-label">
-            {operatingMode === 'solo'
-              ? lang === 'ta' ? 'கடன் செயல்பாடு' : 'Lending'
-              : lang === 'ta' ? 'செயல்பாடுகள்' : 'Operations'}
+            {navRole === 'super_admin'
+              ? (lang === 'ta' ? 'தளம்' : 'Platform')
+              : navRole === 'auditor'
+                ? (lang === 'ta' ? 'தணிக்கை பார்வை' : 'Audit View')
+                : operatingMode === 'solo'
+                  ? (lang === 'ta' ? 'கடன் செயல்பாடு' : 'Lending')
+                  : (lang === 'ta' ? 'செயல்பாடுகள்' : 'Operations')}
           </div>
           {groupedNav.core.map((item) => {
             const Icon = item.icon;
@@ -321,19 +526,36 @@ export default function App() {
               <Database size={13} />
               <span>{dbEngine.includes('pg-mem') ? 'PostgreSQL (Mem)' : 'PostgreSQL'}</span>
             </span>
-            <span className="pill-meta pill-meta-primary" style={{ textTransform: 'uppercase', fontSize: 10 }}>
-              {operatingMode}
-            </span>
+            {effectiveRole !== 'super_admin' && (
+              <span className="pill-meta pill-meta-primary" style={{ textTransform: 'uppercase', fontSize: 10 }}>
+                {operatingMode}
+              </span>
+            )}
           </div>
-          <div className="sidebar-user-name">{user.name}</div>
-          <div className="sidebar-user-meta">
-            {operatingMode !== 'solo' && user.branch_name ? `${user.branch_name} • ` : ''}
-            {user.role}
-          </div>
+          {effectiveRole === 'super_admin' ? (
+            <>
+              <div className="sidebar-user-name">Platform Super Admin</div>
+              <div className="sidebar-user-meta">Atriowings Technologies</div>
+            </>
+          ) : (
+            <>
+              <div className="sidebar-user-name">{user.name}</div>
+              <div className="sidebar-user-meta">
+                {effectiveRole === 'business_owner'
+                  ? `${user.name} • Business Owner`
+                  : effectiveRole === 'auditor'
+                    ? `${user.name} • Internal Auditor`
+                    : `${user.name}${user.branch_name ? ` • ${user.branch_name}` : ''}`}
+              </div>
+            </>
+          )}
           <button className="btn btn-sm btn-secondary btn-block" onClick={handleSignOut}>
             <LogOut size={14} />
             {t.actions.signOut}
           </button>
+          <div style={{ fontSize: 10, color: 'var(--text-muted)', textAlign: 'center', marginTop: 2 }}>
+            Powered by Atriowings Technologies
+          </div>
         </div>
       </aside>
 
@@ -352,6 +574,12 @@ export default function App() {
           </div>
 
           <div className="topbar-right">
+            {effectiveRole === 'auditor' && (
+              <span className="pill-meta hide-mobile" style={{ fontSize: 11 }}>
+                <Shield size={12} />
+                {lang === 'ta' ? 'படிக்க மட்டும் தணிக்கை' : 'Read-Only Audit Mode'}
+              </span>
+            )}
             <div className="topbar-utility-group">
               {/* Notifications */}
               <div className="dropdown-wrap" ref={notifRef}>
@@ -519,6 +747,63 @@ export default function App() {
         </header>
 
         <main className="workspace">
+          {supportNotice && !isManagingTenant && (
+            <div
+              className="alert alert-danger row row-between row-gap-2"
+              style={{ marginBottom: 14 }}
+            >
+              <div className="row row-gap-2">
+                <ShieldAlert size={16} />
+                <span>{supportNotice}</span>
+              </div>
+              <button type="button" className="btn btn-xs btn-secondary" onClick={clearSupportNotice}>
+                <X size={13} />
+              </button>
+            </div>
+          )}
+          {isManagingTenant && (
+            <div
+              className="row row-between row-wrap row-gap-2"
+              style={{
+                padding: '8px 14px',
+                marginBottom: 14,
+                borderRadius: 'var(--radius)',
+                background: 'var(--primary-tint)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <div className="row row-gap-2 text-sm row-wrap">
+                <Building2 size={15} style={{ color: 'var(--primary)' }} />
+                <strong style={{ color: 'var(--accent-highlight)' }}>
+                  Support Access: {activeManagedOrg.name} (
+                  {activeManagedOrg.scope === 'full_support'
+                    ? (lang === 'ta' ? 'முழு ஆதரவு' : 'Full Support')
+                    : (lang === 'ta' ? 'படிக்க மட்டும்' : 'Read-Only')}
+                  )
+                  {supportRemainingSec !== null && (
+                    <>
+                      {' • '}
+                      {lang === 'ta' ? 'முடியும் நேரம்' : 'Expires in'}{' '}
+                      <span className="tabular">
+                        {String(Math.floor(supportRemainingSec / 60)).padStart(2, '0')}:
+                        {String(supportRemainingSec % 60).padStart(2, '0')}
+                      </span>
+                    </>
+                  )}
+                </strong>
+              </div>
+              <button
+                type="button"
+                className="btn btn-xs btn-secondary"
+                onClick={async () => {
+                  await exitManagedOrg();
+                  setActiveTab('organizations');
+                }}
+              >
+                {lang === 'ta' ? 'ரத்து செய் & வெளியேறு' : 'Revoke & Exit'}
+              </button>
+            </div>
+          )}
           {activeTab === 'dashboard' && (
             <RequirePermission module="dashboard" action="view" lang={lang}>
               <DashboardView
@@ -528,6 +813,7 @@ export default function App() {
                 onOpenQuickReminder={handleOpenQuickReminder}
                 onOpenCreateLoan={() => setShowCreateLoan(true)}
                 onOpenRecordPayment={() => handleOpenRecordPayment(null)}
+                onOpenAddCustomer={() => setShowAddCustomer(true)}
               />
             </RequirePermission>
           )}
@@ -547,7 +833,7 @@ export default function App() {
               <CustomersView
                 lang={lang}
                 refreshKey={refreshKey}
-                onCustomerCreated={triggerRefresh}
+                onOpenAddCustomer={() => setShowAddCustomer(true)}
               />
             </RequirePermission>
           )}
@@ -581,43 +867,52 @@ export default function App() {
               <ReportsView lang={lang} />
             </RequirePermission>
           )}
+          {activeTab === 'platform_dashboard' && effectiveRole === 'super_admin' && !isManagingTenant && (
+            <PlatformDashboardView
+              lang={lang}
+              onNavigateOrganizations={() => setActiveTab('organizations')}
+              onOpenCreateOrganization={() => {
+                setOpenCreateOrgTick((n) => n + 1);
+                setActiveTab('organizations');
+              }}
+            />
+          )}
+          {activeTab === 'organizations' && effectiveRole === 'super_admin' && !isManagingTenant && (
+            <OrganizationsView
+              lang={lang}
+              openCreateTrigger={openCreateOrgTick}
+              onEnterWorkspace={() => setActiveTab('dashboard')}
+            />
+          )}
           {activeTab === 'branches' && (
-            <RequirePermission module="settings" action="view" checkModule={false} lang={lang}>
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <h2 className="card-title">{t.nav.branches}</h2>
-                    <div className="card-subtitle">
-                      {lang === 'ta'
-                        ? 'பல-கிளை மேலாண்மை Phase 2/4 இல் வரும்'
-                        : 'Multi-branch management unlocks in Phase 2/4'}
-                    </div>
-                  </div>
-                  <Building2 size={20} style={{ color: 'var(--text-muted)' }} />
-                </div>
-                <div className="alert alert-info">
-                  <Building2 size={18} />
-                  <span className="tamil-text">
-                    {lang === 'ta'
-                      ? `தற்போதைய கிளை: ${user.branch_name} (${operatingMode.toUpperCase()} இயக்க முறை)`
-                      : `Active branch: ${user.branch_name} (${operatingMode.toUpperCase()} operating mode). Multi-branch management unlocks in Phase 2/4.`}
-                  </span>
-                </div>
-              </div>
+            <RequirePermission module="dashboard" action="view" checkModule={false} lang={lang}>
+              <WorkspaceSettingsView lang={lang} section="branches" />
             </RequirePermission>
           )}
           {activeTab === 'audit' && (
-            <RequirePermission module="audit" action="view" lang={lang}>
+            <RequirePermission module="audit" action="view" checkModule={effectiveRole !== 'super_admin'} lang={lang}>
               <AuditLogsView lang={lang} />
             </RequirePermission>
           )}
           {activeTab === 'settings' && (
-            <RequirePermission module="settings" action="view" lang={lang}>
-              <WorkspaceSettingsView lang={lang} />
-            </RequirePermission>
+            effectiveRole === 'super_admin' && !isManagingTenant ? (
+              <PlatformSystemSettingsView lang={lang} dbEngine={dbEngine} />
+            ) : (
+              <RequirePermission module="settings" action="view" lang={lang}>
+                <WorkspaceSettingsView lang={lang} section="settings" />
+              </RequirePermission>
+            )
           )}
         </main>
       </div>
+
+      {showAddCustomer && can('customers', 'create') && (
+        <AddCustomerModal
+          lang={lang}
+          onClose={() => setShowAddCustomer(false)}
+          onCreated={triggerRefresh}
+        />
+      )}
 
       {showCreateLoan && can('loans', 'create') && (
         <CreateLoanModal
@@ -637,50 +932,25 @@ export default function App() {
       )}
 
       {/* Mobile Floating Quick Action Button (FAB) */}
-      {(can('customers', 'create') || can('loans', 'create') || can('payments', 'create')) && (
+      {fabActions.length > 0 && (
         <div className="mobile-fab-wrap" ref={fabRef}>
           {fabOpen && (
             <div className="fab-menu" role="menu">
               <div className="dropdown-header">{lang === 'ta' ? 'விரைவு செயல்' : 'Quick Action'}</div>
-              {can('customers', 'create') && (
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setFabOpen(false);
-                    setActiveTab('customers');
-                  }}
-                >
-                  <UserPlus size={15} strokeWidth={1.7} />
-                  {t.actions.addCustomer}
-                </button>
-              )}
-              {can('loans', 'create') && (
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setFabOpen(false);
-                    setShowCreateLoan(true);
-                  }}
-                >
-                  <FileSpreadsheet size={15} strokeWidth={1.7} />
-                  {t.actions.createLoan}
-                </button>
-              )}
-              {can('payments', 'create') && (
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setFabOpen(false);
-                    handleOpenRecordPayment(null);
-                  }}
-                >
-                  <IndianRupee size={15} strokeWidth={1.7} />
-                  {t.actions.recordPayment}
-                </button>
-              )}
+              {fabActions.map((act) => {
+                const Icon = act.icon;
+                return (
+                  <button
+                    key={act.id}
+                    type="button"
+                    className="dropdown-item"
+                    onClick={act.onClick}
+                  >
+                    <Icon size={15} strokeWidth={1.7} />
+                    {act.label}
+                  </button>
+                );
+              })}
             </div>
           )}
           <button

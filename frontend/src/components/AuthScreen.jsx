@@ -3,8 +3,10 @@ import { ShieldAlert } from 'lucide-react';
 import { apiFetch, setToken } from '../api/client';
 import { ThemeToggle } from '../context/ThemeContext';
 
-export default function AuthScreen({ onAuthenticated, lang, setLang }) {
+export default function AuthScreen({ onAuthenticated, onCustomerAuthenticated, lang, setLang }) {
+  const [loginMode, setLoginMode] = useState('staff'); // 'staff' | 'customer'
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -14,6 +16,17 @@ export default function AuthScreen({ onAuthenticated, lang, setLang }) {
     setError('');
     setLoading(true);
     try {
+      if (loginMode === 'customer') {
+        const res = await fetch('/api/customer-auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Login failed');
+        onCustomerAuthenticated?.(data);
+        return;
+      }
       const data = await apiFetch('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
@@ -104,17 +117,21 @@ export default function AuthScreen({ onAuthenticated, lang, setLang }) {
             letterSpacing: '-0.02em',
           }}
         >
-          {lang === 'ta' ? 'உங்களை வரவேற்கிறோம்' : 'Welcome back'}
+          {loginMode === 'customer'
+            ? (lang === 'ta' ? 'வாடிக்கையாளர் போர்டல்' : 'Customer Portal')
+            : (lang === 'ta' ? 'நிர்வாகம் & குழு உள்நுழைவு' : 'Admin & Team Login')}
         </h1>
         <p
           className="tamil-text"
           style={{
-            margin: '4px 0 22px',
+            margin: '4px 0 20px',
             fontSize: 13,
             color: 'var(--text-muted)',
           }}
         >
-          {lang === 'ta' ? 'FinancePro-வில் உள்நுழையவும்' : 'Sign in to FinancePro'}
+          {loginMode === 'customer'
+            ? (lang === 'ta' ? 'உங்கள் பதிவு செய்யப்பட்ட மொபைல் எண்ணுடன் உள்நுழையவும்' : 'Sign in with your registered mobile number')
+            : (lang === 'ta' ? 'FinancePro-வில் உள்நுழையவும்' : 'Sign in to FinancePro')}
         </p>
 
         {error && (
@@ -125,20 +142,37 @@ export default function AuthScreen({ onAuthenticated, lang, setLang }) {
         )}
 
         <form onSubmit={handleSubmit}>
-          <div className="form-group">
-            <label className="form-label tamil-text">
-              {lang === 'ta' ? 'மின்னஞ்சல்' : 'Email'}
-            </label>
-            <input
-              type="email"
-              className="input"
-              style={{ borderRadius: 10, height: 42 }}
-              placeholder="you@company.in"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-          </div>
+          {loginMode === 'staff' ? (
+            <div className="form-group">
+              <label className="form-label tamil-text">
+                {lang === 'ta' ? 'மின்னஞ்சல்' : 'Email'}
+              </label>
+              <input
+                type="email"
+                className="input"
+                style={{ borderRadius: 10, height: 42 }}
+                placeholder="you@company.in"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
+            </div>
+          ) : (
+            <div className="form-group">
+              <label className="form-label tamil-text">
+                {lang === 'ta' ? 'மொபைல் எண் (10 இலக்கங்கள்)' : 'Mobile Number (10 digits)'}
+              </label>
+              <input
+                type="tel"
+                className="input"
+                style={{ borderRadius: 10, height: 42 }}
+                placeholder="98400 12345"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                required
+              />
+            </div>
+          )}
 
           <div className="form-group" style={{ marginBottom: 20 }}>
             <label className="form-label tamil-text">
@@ -172,19 +206,69 @@ export default function AuthScreen({ onAuthenticated, lang, setLang }) {
           </button>
         </form>
 
+        <div
+          style={{
+            marginTop: 18,
+            paddingTop: 14,
+            borderTop: '1px solid var(--border-inner)',
+            textAlign: 'center',
+          }}
+        >
+          <button
+            type="button"
+            className="tamil-text"
+            onClick={() => {
+              setLoginMode(loginMode === 'customer' ? 'staff' : 'customer');
+              setError('');
+              setPassword('');
+            }}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: '4px 6px',
+              cursor: 'pointer',
+              fontSize: 13,
+              fontWeight: 500,
+              color: 'var(--primary)',
+            }}
+          >
+            {loginMode === 'customer'
+              ? (lang === 'ta' ? '← நிர்வாகம் & குழு உள்நுழைவுக்குத் திரும்பு' : '← Back to Admin & Team Login')
+              : (lang === 'ta' ? 'நீங்கள் வாடிக்கையாளராக இருந்தால், இங்கே கிளிக் செய்யவும்' : "If you're a customer, click here")}
+          </button>
+        </div>
+
         <p
           className="tamil-text"
           style={{
-            margin: '16px 0 0',
+            margin: '10px 0 0',
             fontSize: 12,
             color: 'var(--text-muted)',
             textAlign: 'center',
           }}
         >
-          {lang === 'ta'
-            ? 'அணுகல் வேண்டுமா? உங்கள் நிர்வாகியைத் தொடர்பு கொள்ளவும்.'
-            : 'Need access? Contact your administrator.'}
+          {loginMode === 'customer'
+            ? (lang === 'ta'
+                ? 'தற்காலிக கடவுச்சொல் இல்லையா? உங்கள் கிளை அதிகாரியைத் தொடர்பு கொள்ளவும்.'
+                : 'Need portal credentials? Ask your branch officer to enable Customer Portal access.')
+            : (lang === 'ta'
+                ? 'அணுகல் வேண்டுமா? உங்கள் நிர்வாகியைத் தொடர்பு கொள்ளவும்.'
+                : 'Need access? Contact your administrator.')}
         </p>
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border-inner)',
+            textAlign: 'center',
+            fontSize: 11,
+            color: 'var(--text-muted)',
+          }}
+        >
+          {lang === 'ta'
+            ? 'Atriowings Technologies வழங்கும் சேவை'
+            : 'Powered by Atriowings Technologies'}
+        </div>
       </div>
     </div>
   );

@@ -9,11 +9,41 @@ export function setToken(token) {
   else localStorage.removeItem('fp_token');
 }
 
+export function getActiveManagedOrg() {
+  try {
+    const raw = sessionStorage.getItem('fp_managed_org');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveManagedOrg(org) {
+  if (org && org.id) {
+    sessionStorage.setItem(
+      'fp_managed_org',
+      JSON.stringify({
+        id: org.id,
+        name: org.name,
+        slug: org.slug,
+        session_id: org.session_id || null,
+        scope: org.scope || 'read_only',
+        expires_at: org.expires_at || null,
+        reason: org.reason || '',
+      })
+    );
+  } else {
+    sessionStorage.removeItem('fp_managed_org');
+  }
+}
+
 export async function apiFetch(path, options = {}) {
   const token = getToken();
+  const managedOrg = getActiveManagedOrg();
   const headers = {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(managedOrg?.id ? { 'X-Organization-Id': String(managedOrg.id) } : {}),
     ...(options.headers || {}),
   };
 
@@ -44,6 +74,9 @@ export async function apiFetch(path, options = {}) {
   }
 
   if (!res.ok) {
+    if (res.status === 403 && data?.code === 'SUPPORT_ACCESS_REQUIRED') {
+      window.dispatchEvent(new CustomEvent('fp:support-access-expired', { detail: data }));
+    }
     const err = new Error(data.error || 'Request failed');
     err.status = res.status;
     err.data = data;

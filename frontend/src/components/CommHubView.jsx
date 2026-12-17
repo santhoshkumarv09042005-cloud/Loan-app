@@ -131,15 +131,8 @@ export default function CommHubView({ lang, preselectedLoanId, preselectedTone, 
 
   return (
     <div className="grid-12">
-      <div className="col-12 page-header">
-        <div>
-          <h1 className="page-title tamil-text">
-            {lang === 'ta' ? 'இருமொழி வாடிக்கையாளர் தொடர்பு மையம்' : 'Bilingual Communication Hub & Promise Tracker'}
-          </h1>
-        </div>
-        <div className="page-actions">
-          <span className="pill-meta pill-meta-warning">{pendingCount} {lang === 'ta' ? 'நிலுவை வாக்குறுதிகள்' : 'pending promises'}</span>
-        </div>
+      <div className="col-12 row row-end">
+        <span className="pill-meta pill-meta-warning">{pendingCount} {lang === 'ta' ? 'நிலுவை வாக்குறுதிகள்' : 'pending promises'}</span>
       </div>
 
       {/* Left: Smart Bilingual Reminder Studio */}

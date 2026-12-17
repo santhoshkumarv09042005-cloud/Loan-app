@@ -40,14 +40,6 @@ export default function CalculatorView({ lang }) {
 
   return (
     <div className="grid-12">
-      <div className="col-12 page-header">
-        <div>
-          <h1 className="page-title tamil-text">
-            {lang === 'ta' ? 'கடன் EMI & வட்டி கணிப்பான்' : 'Interactive EMI & Interest Simulator'}
-          </h1>
-        </div>
-      </div>
-
       <div className="col-5 card">
         <div className="card-header">
           <h3 className="card-title">

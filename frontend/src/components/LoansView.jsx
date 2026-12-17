@@ -9,6 +9,10 @@ import {
   ArrowLeft,
   Phone,
   Calendar,
+  Pencil,
+  Lock,
+  X,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
@@ -24,8 +28,22 @@ export default function LoansView({
   onOpenQuickReminder,
   refreshKey,
 }) {
-  const { can } = useWorkspace();
+  const { can, user } = useWorkspace();
   const t = translations[lang];
+  const roleSlug = user?.role || '';
+  const isAuditor = roleSlug === 'auditor';
+  const isCollectionAgent = roleSlug === 'collection_agent';
+  const isManagerOrAdmin = ['super_admin', 'platform_super_admin', 'business_owner', 'branch_manager'].includes(roleSlug);
+  const [editLoanModal, setEditLoanModal] = useState(null);
+  const [editLoanForm, setEditLoanForm] = useState({
+    principal_amount: '',
+    interest_rate: '',
+    tenure_months: '',
+    loan_type: '',
+    notes: '',
+  });
+  const [editLoanError, setEditLoanError] = useState('');
+  const [savingLoanEdit, setSavingLoanEdit] = useState(false);
   const [loans, setLoans] = useState([]);
   const [status, setStatus] = useState('all');
   const [search, setSearch] = useState('');
@@ -82,6 +100,38 @@ export default function LoansView({
     fetchDetail(id);
   }
 
+  async function handleSaveLoanEdit(e) {
+    e.preventDefault();
+    if (!editLoanModal) return;
+    setSavingLoanEdit(true);
+    setEditLoanError('');
+    try {
+      const isLocked = ['approved', 'agreement', 'disbursed', 'active', 'closed'].includes(
+        editLoanModal.pipeline_stage || editLoanModal.status
+      );
+      const payload = isLocked
+        ? { notes: editLoanForm.notes }
+        : {
+            principal_amount: Number(editLoanForm.principal_amount),
+            interest_rate: Number(editLoanForm.interest_rate),
+            tenure_months: Number(editLoanForm.tenure_months),
+            loan_type: editLoanForm.loan_type,
+            notes: editLoanForm.notes,
+          };
+      await apiFetch(`/loans/${editLoanModal.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setEditLoanModal(null);
+      await loadLoans();
+      await fetchDetail(editLoanModal.id);
+    } catch (err) {
+      setEditLoanError(err.message);
+    } finally {
+      setSavingLoanEdit(false);
+    }
+  }
+
   const totalPages = Math.max(1, Math.ceil(loans.length / PAGE_SIZE));
   const paged = loans.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
@@ -106,21 +156,6 @@ export default function LoansView({
 
   return (
     <div className="stack stack-gap-4">
-      {/* Page Header */}
-      <div className="page-header">
-        <div>
-          <h1 className="page-title tamil-text">{t.nav.loans}</h1>
-        </div>
-        {can('loans', 'create') && (
-          <div className="page-actions">
-            <button className="btn btn-primary" onClick={onOpenCreateLoan}>
-              <Plus size={16} strokeWidth={2} />
-              {t.actions.createLoan}
-            </button>
-          </div>
-        )}
-      </div>
-
       {/* Filter & Search Bar */}
       <div className="card" style={{ padding: 'var(--space-3) var(--space-4)' }}>
         <div className="row row-between row-wrap row-gap-3">
@@ -146,6 +181,12 @@ export default function LoansView({
               {lang === 'ta' ? 'தேடு' : 'Search'}
             </button>
           </form>
+          {can('loans', 'create') && (
+            <button className="btn btn-primary" onClick={onOpenCreateLoan}>
+              <Plus size={16} strokeWidth={2} />
+              {t.actions.createLoan}
+            </button>
+          )}
         </div>
       </div>
 
@@ -323,6 +364,49 @@ export default function LoansView({
                 </div>
 
                 <div className="row row-gap-2 row-wrap">
+                  {(() => {
+                    const isLocked = ['approved', 'agreement', 'disbursed', 'active', 'closed'].includes(
+                      selectedLoanDetail.loan.pipeline_stage || selectedLoanDetail.loan.status
+                    );
+                    const canEditPreApproval = !isLocked && can('loans', 'edit') && !isAuditor && !isCollectionAgent;
+                    const canAnnotateLocked = isLocked && isManagerOrAdmin && !isAuditor;
+                    return (
+                      <>
+                        {isLocked && (
+                          <span
+                            className="pill-meta"
+                            title={lang === 'ta' ? 'ஒப்புதல் அளிக்கப்பட்ட விதிமுறைகள் பூட்டப்பட்டுள்ளன' : 'Approved terms are locked'}
+                          >
+                            <Lock size={12} />
+                            {lang === 'ta' ? 'விதிமுறைகள் பூட்டப்பட்டன' : 'Approved terms are locked'}
+                          </span>
+                        )}
+                        {(canEditPreApproval || canAnnotateLocked) && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              const ln = selectedLoanDetail.loan;
+                              setEditLoanModal(ln);
+                              setEditLoanForm({
+                                principal_amount: String(ln.principal_amount || ''),
+                                interest_rate: String(ln.interest_rate || ''),
+                                tenure_months: String(ln.tenure_months || ''),
+                                loan_type: ln.loan_type || '',
+                                notes: ln.collateral_note || '',
+                              });
+                              setEditLoanError('');
+                            }}
+                          >
+                            <Pencil size={15} />
+                            {isLocked
+                              ? (lang === 'ta' ? 'குறிப்பு திருத்து' : 'Edit Notes')
+                              : (lang === 'ta' ? 'கடன் திருத்து' : 'Edit Loan')}
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
                   {selectedLoanDetail.loan.status !== 'closed' && can('payments', 'create') && (
                     <button
                       type="button"
@@ -484,6 +568,118 @@ export default function LoansView({
           )}
         </div>
       </div>
+
+      {/* Edit Loan / Notes Modal */}
+      {editLoanModal && (
+        <div className="modal-backdrop" onClick={() => setEditLoanModal(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+            {(() => {
+              const isLocked = ['approved', 'agreement', 'disbursed', 'active', 'closed'].includes(
+                editLoanModal.pipeline_stage || editLoanModal.status
+              );
+              return (
+                <>
+                  <div className="modal-header">
+                    <div>
+                      <h2 className="modal-title tamil-text">
+                        {isLocked
+                          ? (lang === 'ta' ? 'கடன் குறிப்பு திருத்து' : 'Edit Loan Notes')
+                          : (lang === 'ta' ? 'கடன் விவரம் திருத்து' : 'Edit Pre-Approval Loan')}
+                      </h2>
+                      <div className="modal-subtitle">{editLoanModal.loan_number}</div>
+                    </div>
+                    <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={() => setEditLoanModal(null)}>
+                      <X size={16} />
+                    </button>
+                  </div>
+                  <form onSubmit={handleSaveLoanEdit}>
+                    {editLoanError && (
+                      <div className="alert alert-danger" style={{ marginBottom: 12 }}>
+                        <AlertTriangle size={16} />
+                        <span>{editLoanError}</span>
+                      </div>
+                    )}
+                    {isLocked && (
+                      <div className="alert alert-info" style={{ marginBottom: 12 }}>
+                        <Lock size={15} />
+                        <span className="text-sm">
+                          {lang === 'ta'
+                            ? 'ஒப்புதல் அளிக்கப்பட்ட அசல், வட்டி மற்றும் தவணை விதிமுறைகள் பூட்டப்பட்டுள்ளன.'
+                            : 'Approved principal, interest rate, and tenure terms are locked.'}
+                        </span>
+                      </div>
+                    )}
+                    <div className="grid-12" style={{ gap: 12, marginBottom: 14 }}>
+                      {!isLocked && (
+                        <>
+                          <div className="col-6 form-group">
+                            <label className="form-label">{lang === 'ta' ? 'அசல் (₹)' : 'Principal (₹)'}</label>
+                            <input
+                              type="number"
+                              className="input"
+                              required
+                              min={1000}
+                              value={editLoanForm.principal_amount}
+                              onChange={(e) => setEditLoanForm({ ...editLoanForm, principal_amount: e.target.value })}
+                            />
+                          </div>
+                          <div className="col-6 form-group">
+                            <label className="form-label">{lang === 'ta' ? 'வட்டி விகிதம் (%)' : 'Interest Rate (%)'}</label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              className="input"
+                              required
+                              min={0}
+                              value={editLoanForm.interest_rate}
+                              onChange={(e) => setEditLoanForm({ ...editLoanForm, interest_rate: e.target.value })}
+                            />
+                          </div>
+                          <div className="col-6 form-group">
+                            <label className="form-label">{lang === 'ta' ? 'கால அளவு (மாதங்கள்)' : 'Tenure (Months)'}</label>
+                            <input
+                              type="number"
+                              className="input"
+                              required
+                              min={1}
+                              value={editLoanForm.tenure_months}
+                              onChange={(e) => setEditLoanForm({ ...editLoanForm, tenure_months: e.target.value })}
+                            />
+                          </div>
+                          <div className="col-6 form-group">
+                            <label className="form-label">{lang === 'ta' ? 'கடன் வகை' : 'Purpose / Type'}</label>
+                            <input
+                              className="input"
+                              value={editLoanForm.loan_type}
+                              onChange={(e) => setEditLoanForm({ ...editLoanForm, loan_type: e.target.value })}
+                            />
+                          </div>
+                        </>
+                      )}
+                      <div className="col-12 form-group">
+                        <label className="form-label">{lang === 'ta' ? 'குறிப்புகள்' : 'Notes / Collateral Note'}</label>
+                        <input
+                          className="input"
+                          value={editLoanForm.notes}
+                          onChange={(e) => setEditLoanForm({ ...editLoanForm, notes: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                    <div className="modal-footer">
+                      <button type="button" className="btn btn-secondary" onClick={() => setEditLoanModal(null)} disabled={savingLoanEdit}>
+                        {lang === 'ta' ? 'ரத்து' : 'Cancel'}
+                      </button>
+                      <button type="submit" className="btn btn-primary" disabled={savingLoanEdit}>
+                        {savingLoanEdit ? (lang === 'ta' ? 'சேமிக்கிறது...' : 'Saving...') : (lang === 'ta' ? 'சேமி' : 'Save Changes')}
+                      </button>
+                    </div>
+                  </form>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

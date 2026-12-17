@@ -46,20 +46,6 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment }) 
 
   return (
     <div className="grid-12">
-      <div className="col-12 page-header">
-        <div>
-          <h1 className="page-title tamil-text">{t.nav.payments}</h1>
-        </div>
-        {can('payments', 'create') && (
-          <div className="page-actions">
-            <button className="btn btn-primary" onClick={() => onOpenRecordPayment()}>
-              <Plus size={16} strokeWidth={2} />
-              {t.actions.recordPayment}
-            </button>
-          </div>
-        )}
-      </div>
-
       {/* Summary tiles */}
       <div className="col-4 stat-tile">
         <span className="stat-tile-label">{lang === 'ta' ? 'மொத்த வசூல்' : 'Total Collected'}</span>
@@ -77,7 +63,15 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment }) 
       <div className="col-12 card card-flush">
         <div className="table-toolbar">
           {modeOptions.length > 1 && <SegmentedControl options={modeOptions} value={mode} onChange={(v) => { setMode(v); setPage(1); }} />}
-          <span className="pill-meta">{filtered.length} {lang === 'ta' ? 'பரிவர்த்தனைகள்' : 'transactions'}</span>
+          <div className="row row-gap-2 row-wrap" style={{ marginLeft: 'auto' }}>
+            <span className="pill-meta">{filtered.length} {lang === 'ta' ? 'பரிவர்த்தனைகள்' : 'transactions'}</span>
+            {can('payments', 'create') && (
+              <button className="btn btn-primary" onClick={() => onOpenRecordPayment()}>
+                <Plus size={16} strokeWidth={2} />
+                {t.actions.recordPayment}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="table-wrap">

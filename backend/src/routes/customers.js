@@ -1,10 +1,38 @@
 import express from 'express';
-import { query } from '../db/index.js';
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
+import { query, getPool } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
-import { writeAuditLog } from '../utils/audit.js';
+import { writeAuditLog, validateAuditReason } from '../utils/audit.js';
 
 const router = express.Router();
+
+function normalizeIndianPhone(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  let digits = String(raw).trim().replace(/[\s\-()]/g, '');
+  if (digits.startsWith('+91')) digits = digits.slice(3);
+  else if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}
+
+function validateCustomerName(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  if (trimmed.length < 3) return null;
+  if (!/^[A-Za-z][A-Za-z\s.]{2,}$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function computeTrustScore(paidCount, overdueCount) {
+  const paid = Number(paidCount || 0);
+  const overdue = Number(overdueCount || 0);
+  const total = paid + overdue;
+  if (total === 0) return null;
+  const score = Math.round(100 - (overdue / total) * 60 - overdue * 10);
+  return Math.max(0, Math.min(100, score));
+}
 
 // Org-scoped duplicate detection (must precede /:id)
 router.get('/check-duplicate', authenticateToken, requirePermission('customers', 'view'), async (req, res) => {
@@ -69,8 +97,12 @@ router.get('/', authenticateToken, requirePermission('customers', 'view'), async
     const sql = `
       SELECT c.*,
         COALESCE(ls.loan_count, 0)::int AS loan_count,
+        COALESCE(ps.payment_count, 0)::int AS payment_count,
         COALESCE(ls.principal_outstanding, 0)::numeric AS principal_outstanding,
-        COALESCE(ls.interest_outstanding, 0)::numeric AS interest_outstanding
+        COALESCE(ls.interest_outstanding, 0)::numeric AS interest_outstanding,
+        COALESCE(sched.paid_installments, 0)::int AS paid_installments,
+        COALESCE(sched.overdue_installments, 0)::int AS overdue_installments,
+        COALESCE(kv.status, 'pending') AS kyc_status
       FROM customers c
       LEFT JOIN (
         SELECT customer_id,
@@ -81,12 +113,44 @@ router.get('/', authenticateToken, requirePermission('customers', 'view'), async
         WHERE organization_id = $1
         GROUP BY customer_id
       ) ls ON ls.customer_id = c.id
+      LEFT JOIN (
+        SELECT customer_id, COUNT(id)::int AS payment_count
+        FROM payments
+        WHERE organization_id = $1
+        GROUP BY customer_id
+      ) ps ON ps.customer_id = c.id
+      LEFT JOIN (
+        SELECT l.customer_id,
+          COALESCE(SUM(CASE WHEN rs.status = 'paid' THEN 1 ELSE 0 END), 0)::int AS paid_installments,
+          COALESCE(SUM(CASE WHEN rs.status = 'overdue' THEN 1 ELSE 0 END), 0)::int AS overdue_installments
+        FROM repayment_schedule rs
+        JOIN loans l ON l.id = rs.loan_id
+        WHERE l.organization_id = $1
+        GROUP BY l.customer_id
+      ) sched ON sched.customer_id = c.id
+      LEFT JOIN (
+        SELECT DISTINCT ON (customer_id) customer_id, status
+        FROM customer_verifications
+        WHERE organization_id = $1 AND check_type = 'kyc_id'
+        ORDER BY customer_id, id DESC
+      ) kv ON kv.customer_id = c.id
       WHERE ${conditions.join(' AND ')}
       ORDER BY c.id DESC
     `;
 
     const { rows } = await query(sql, params);
-    res.json(rows);
+    const enriched = rows.map((row) => {
+      const hasActivity = Number(row.loan_count || 0) > 0 || Number(row.payment_count || 0) > 0;
+      return {
+        ...row,
+        kyc_status: row.kyc_status || 'pending',
+        kyc_verified: row.kyc_status === 'verified',
+        trust_score: computeTrustScore(row.paid_installments, row.overdue_installments),
+        has_activity: hasActivity,
+        can_hard_delete: !hasActivity,
+      };
+    });
+    res.json(enriched);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -111,7 +175,7 @@ async function loadCustomer360(req, res) {
     if (!custRes.rows[0]) return res.status(404).json({ error: 'Customer not found' });
 
     const orgId = req.auth.organizationId;
-    const [loansRes, paymentsRes, commsRes, ptpRes, relRes, colRes, verifRes] = await Promise.all([
+    const [loansRes, paymentsRes, commsRes, ptpRes, relRes, colRes, verifRes, schedStatsRes, portalRes] = await Promise.all([
       query('SELECT * FROM loans WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC', [id, orgId]),
       query(
         `SELECT p.*, l.loan_number
@@ -149,6 +213,21 @@ async function loadCustomer360(req, res) {
         'SELECT * FROM customer_verifications WHERE customer_id = $1 AND organization_id = $2 ORDER BY id DESC',
         [id, orgId]
       ),
+      query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN rs.status = 'paid' THEN 1 ELSE 0 END), 0)::int AS paid_installments,
+           COALESCE(SUM(CASE WHEN rs.status = 'overdue' THEN 1 ELSE 0 END), 0)::int AS overdue_installments
+         FROM repayment_schedule rs
+         JOIN loans l ON l.id = rs.loan_id
+         WHERE l.customer_id = $1 AND l.organization_id = $2`,
+        [id, orgId]
+      ),
+      query(
+        `SELECT id, login_phone, is_active, must_change_password, last_login_at, disabled_reason, created_at
+         FROM customer_portal_accounts
+         WHERE customer_id = $1 AND organization_id = $2`,
+        [id, orgId]
+      ),
     ]);
 
     const principalOutstanding = loansRes.rows.reduce(
@@ -160,8 +239,21 @@ async function loadCustomer360(req, res) {
       0
     );
 
+    const kycCheck = verifRes.rows.find((v) => v.check_type === 'kyc_id');
+    const kycStatus = kycCheck ? kycCheck.status : 'pending';
+    const schedRow = schedStatsRes.rows[0] || {};
+    const hasActivity = loansRes.rows.length > 0 || paymentsRes.rows.length > 0;
+    const customerRecord = {
+      ...custRes.rows[0],
+      kyc_status: kycStatus,
+      kyc_verified: kycStatus === 'verified',
+      trust_score: computeTrustScore(schedRow.paid_installments, schedRow.overdue_installments),
+      has_activity: hasActivity,
+      can_hard_delete: !hasActivity,
+    };
+
     res.json({
-      customer: custRes.rows[0],
+      customer: customerRecord,
       loans: loansRes.rows,
       payments: paymentsRes.rows,
       communications: commsRes.rows,
@@ -169,6 +261,7 @@ async function loadCustomer360(req, res) {
       relationships: relRes.rows,
       collateral: colRes.rows,
       verifications: verifRes.rows,
+      portal_account: portalRes.rows[0] || null,
       outstanding_summary: {
         principal_outstanding: +principalOutstanding.toFixed(2),
         interest_outstanding: +interestOutstanding.toFixed(2),
@@ -196,20 +289,41 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
       city = 'Chennai',
       kyc_type = 'Aadhaar',
       kyc_number,
-      kyc_verified = false,
       preferred_language = 'ta',
       notes,
     } = req.body;
 
-    if (!full_name || !phone) {
-      return res.status(400).json({ error: 'Full name and phone number are required' });
+    const validName = validateCustomerName(full_name);
+    if (!validName) {
+      return res.status(400).json({
+        error: 'Full name must be at least 3 characters and contain only letters, spaces, or dots',
+      });
     }
+
+    const normalizedPhone = normalizeIndianPhone(phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({
+        error: 'Valid 10-digit Indian mobile number starting with 6-9 is required',
+      });
+    }
+
+    let normalizedWhatsapp = normalizedPhone;
+    if (whatsapp_number && String(whatsapp_number).trim() !== '') {
+      normalizedWhatsapp = normalizeIndianPhone(whatsapp_number);
+      if (!normalizedWhatsapp) {
+        return res.status(400).json({
+          error: 'Valid 10-digit Indian WhatsApp number starting with 6-9 is required',
+        });
+      }
+    }
+
+    const cleanTamilName = typeof tamil_name === 'string' ? tamil_name.trim() : '';
 
     const dupRes = await query(
       `SELECT id, customer_code, full_name, phone
        FROM customers
        WHERE organization_id = $1 AND (phone = $2 OR ($3 != '' AND kyc_number = $3))`,
-      [req.auth.organizationId, phone, kyc_number || '']
+      [req.auth.organizationId, normalizedPhone, kyc_number || '']
     );
 
     const code = 'FP-CUST-' + Math.floor(100 + Math.random() * 899);
@@ -224,19 +338,26 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
         req.auth.userId,
         req.auth.userId,
         code,
-        full_name,
-        tamil_name || full_name,
-        phone,
-        whatsapp_number || phone,
+        validName,
+        cleanTamilName,
+        normalizedPhone,
+        normalizedWhatsapp,
         email || '',
         address || '',
         city,
         kyc_type,
         kyc_number || '',
-        Boolean(kyc_verified),
+        false,
         preferred_language,
         notes || '',
       ]
+    );
+
+    await query(
+      `INSERT INTO customer_verifications
+       (organization_id, customer_id, check_type, status, notes)
+       VALUES ($1, $2, 'kyc_id', 'pending', 'Awaiting KYC verification')`,
+      [req.auth.organizationId, rows[0].id]
     );
 
     await writeAuditLog(null, {
@@ -245,11 +366,16 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
       action: 'customer.created',
       resourceType: 'customer',
       resourceId: rows[0].id,
-      afterState: rows[0],
+      afterState: { ...rows[0], kyc_status: 'pending' },
       req,
     });
 
-    const created = rows[0];
+    const created = {
+      ...rows[0],
+      kyc_status: 'pending',
+      kyc_verified: false,
+      trust_score: null,
+    };
     if (dupRes.rows.length > 0) {
       created.duplicate_warning = dupRes.rows;
     }
@@ -261,34 +387,149 @@ router.post('/', authenticateToken, requirePermission('customers', 'create'), as
 
 router.patch('/:id', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
   try {
-    const { id } = req.params;
-    const { kyc_verified, trust_score, preferred_language, notes } = req.body;
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (roleSlug === 'auditor') {
+      return res.status(403).json({ error: 'Auditors have read-only access and cannot edit customers' });
+    }
 
+    const { id } = req.params;
     const scope = buildScopeFilter({
       auth: req.auth,
       alias: '',
       userColumn: 'created_by',
       assigneeColumn: 'assigned_to',
       branchColumn: 'branch_id',
-      startIndex: 6,
+      startIndex: 2,
     });
 
     const beforeRes = await query(
-      `SELECT * FROM customers WHERE id = $1 AND organization_id = $2`,
-      [id, req.auth.organizationId]
+      `SELECT * FROM customers WHERE id = $1 AND ${scope.clause}`,
+      [id, ...scope.params]
     );
+    const existing = beforeRes.rows[0];
+    if (!existing) return res.status(404).json({ error: 'Customer not found' });
+
+    const body = req.body || {};
+
+    if (roleSlug === 'collection_agent') {
+      const coreIdentityKeys = [
+        'full_name',
+        'tamil_name',
+        'phone',
+        'whatsapp_number',
+        'email',
+        'address',
+        'city',
+        'kyc_type',
+        'kyc_number',
+        'assigned_to',
+        'assigned_agent_id',
+      ];
+      const attemptedCore = coreIdentityKeys.some((k) => body[k] !== undefined);
+      if (attemptedCore) {
+        return res.status(403).json({
+          error: 'Collection agents can only update notes and follow-up details on assigned customers',
+        });
+      }
+      const { rows } = await query(
+        `UPDATE customers
+         SET notes = COALESCE($1, notes),
+             preferred_language = COALESCE($2, preferred_language)
+         WHERE id = $3 AND organization_id = $4
+         RETURNING *`,
+        [body.notes ?? null, body.preferred_language ?? null, existing.id, req.auth.organizationId]
+      );
+      await writeAuditLog(null, {
+        organizationId: req.auth.organizationId,
+        actorUserId: req.auth.userId,
+        action: 'customer.updated',
+        resourceType: 'customer',
+        resourceId: rows[0].id,
+        beforeState: existing,
+        afterState: rows[0],
+        req,
+      });
+      return res.json(rows[0]);
+    }
+
+    // Admin / Manager / Loan Officer edit path (kyc_status, kyc_verified, trust_score are NEVER directly editable)
+    let nextFullName = existing.full_name;
+    if (body.full_name !== undefined) {
+      const validName = validateCustomerName(body.full_name);
+      if (!validName) {
+        return res.status(400).json({
+          error: 'Full name must be at least 3 characters and contain only letters, spaces, or dots',
+        });
+      }
+      nextFullName = validName;
+    }
+
+    let nextPhone = existing.phone;
+    if (body.phone !== undefined) {
+      const normalized = normalizeIndianPhone(body.phone);
+      if (!normalized) {
+        return res.status(400).json({
+          error: 'Valid 10-digit Indian mobile number starting with 6-9 is required',
+        });
+      }
+      if (normalized !== existing.phone) {
+        const dupPhone = await query(
+          `SELECT id FROM customers WHERE organization_id = $1 AND phone = $2 AND id != $3`,
+          [req.auth.organizationId, normalized, existing.id]
+        );
+        if (dupPhone.rows.length > 0) {
+          return res.status(409).json({ error: 'Another customer in this organization already uses this phone number' });
+        }
+      }
+      nextPhone = normalized;
+    }
+
+    let nextWhatsapp = existing.whatsapp_number;
+    if (body.whatsapp_number !== undefined) {
+      if (String(body.whatsapp_number).trim() === '') {
+        nextWhatsapp = nextPhone;
+      } else {
+        const normWa = normalizeIndianPhone(body.whatsapp_number);
+        if (!normWa) {
+          return res.status(400).json({
+            error: 'Valid 10-digit Indian WhatsApp number starting with 6-9 is required',
+          });
+        }
+        nextWhatsapp = normWa;
+      }
+    }
+
+    const nextTamilName =
+      body.tamil_name !== undefined ? String(body.tamil_name || '').trim() : existing.tamil_name;
+    const nextAssignee = body.assigned_agent_id ?? body.assigned_to ?? existing.assigned_to;
 
     const { rows } = await query(
       `UPDATE customers
-       SET kyc_verified = COALESCE($1, kyc_verified),
-           trust_score = COALESCE($2, trust_score),
-           preferred_language = COALESCE($3, preferred_language),
-           notes = COALESCE($4, notes)
-       WHERE id = $5 AND ${scope.clause}
+       SET full_name = $1,
+           tamil_name = $2,
+           phone = $3,
+           whatsapp_number = $4,
+           city = COALESCE($5, city),
+           address = COALESCE($6, address),
+           assigned_to = $7,
+           preferred_language = COALESCE($8, preferred_language),
+           notes = COALESCE($9, notes)
+       WHERE id = $10 AND organization_id = $11
        RETURNING *`,
-      [kyc_verified, trust_score, preferred_language, notes, id, ...scope.params]
+      [
+        nextFullName,
+        nextTamilName,
+        nextPhone,
+        nextWhatsapp,
+        body.city ?? null,
+        body.address ?? null,
+        nextAssignee,
+        body.preferred_language ?? null,
+        body.notes ?? null,
+        existing.id,
+        req.auth.organizationId,
+      ]
     );
-    if (!rows[0]) return res.status(404).json({ error: 'Customer not found' });
 
     await writeAuditLog(null, {
       organizationId: req.auth.organizationId,
@@ -296,7 +537,7 @@ router.patch('/:id', authenticateToken, requirePermission('customers', 'edit'), 
       action: 'customer.updated',
       resourceType: 'customer',
       resourceId: rows[0].id,
-      beforeState: beforeRes.rows[0] || null,
+      beforeState: existing,
       afterState: rows[0],
       req,
     });
@@ -436,6 +677,13 @@ router.post('/:id/verifications', authenticateToken, requirePermission('customer
       [req.auth.organizationId, id, check_type, status, verifiedBy, verifiedAt, notes]
     );
 
+    if (check_type === 'kyc_id') {
+      await query(
+        `UPDATE customers SET kyc_verified = $1 WHERE id = $2 AND organization_id = $3`,
+        [status === 'verified', id, req.auth.organizationId]
+      );
+    }
+
     await writeAuditLog(null, {
       organizationId: req.auth.organizationId,
       actorUserId: req.auth.userId,
@@ -447,6 +695,318 @@ router.post('/:id/verifications', authenticateToken, requirePermission('customer
     });
 
     res.status(201).json(rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Soft Deactivate / Reactivate Customer (with mandatory reason)
+router.patch('/:id/status', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
+  try {
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (!['platform_super_admin', 'super_admin', 'business_owner', 'branch_manager'].includes(roleSlug)) {
+      return res.status(403).json({ error: 'Only Super Admin, Business Owner, or Branch Manager can change customer status' });
+    }
+    const { is_active, reason } = req.body || {};
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ error: 'is_active boolean is required' });
+    }
+    const validReason = validateAuditReason(reason);
+    if (!validReason) {
+      return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
+    }
+
+    const customerId = Number(req.params.id);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: '',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const beforeRes = await query(`SELECT * FROM customers WHERE id = $1 AND ${scope.clause}`, [
+      customerId,
+      ...scope.params,
+    ]);
+    const existing = beforeRes.rows[0];
+    if (!existing) return res.status(404).json({ error: 'Customer not found' });
+
+    const { rows } = await query(
+      `UPDATE customers
+       SET is_active = $1,
+           deactivation_reason = $2
+       WHERE id = $3 AND organization_id = $4
+       RETURNING *`,
+      [is_active, is_active ? null : validReason, customerId, req.auth.organizationId]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: is_active ? 'customer.reactivated' : 'customer.deactivated',
+      resourceType: 'customer',
+      resourceId: customerId,
+      reason: validReason,
+      beforeState: { is_active: existing.is_active },
+      afterState: { is_active },
+      req,
+    });
+
+    res.json({ customer: rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Safe Customer Delete (allowed ONLY when customer has zero loans and zero payments)
+router.delete('/:id', authenticateToken, requirePermission('customers', 'delete'), async (req, res) => {
+  try {
+    const validReason = validateAuditReason(req.body?.reason);
+    if (!validReason) {
+      return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
+    }
+    const customerId = Number(req.params.id);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: '',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+
+    const custRes = await query(
+      `SELECT * FROM customers WHERE id = $1 AND ${scope.clause}`,
+      [customerId, ...scope.params]
+    );
+    const targetCustomer = custRes.rows[0];
+    if (!targetCustomer) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+
+    const histRes = await query(
+      `SELECT
+        (SELECT COUNT(*)::int FROM loans WHERE customer_id = $1 AND organization_id = $2) AS loan_count,
+        (SELECT COUNT(*)::int FROM payments WHERE customer_id = $1 AND organization_id = $2) AS payment_count`,
+      [customerId, req.auth.organizationId]
+    );
+    const hist = histRes.rows[0];
+    if (Number(hist.loan_count || 0) > 0 || Number(hist.payment_count || 0) > 0) {
+      return res.status(409).json({
+        error: 'Customer has existing loan/payment history and cannot be deleted.',
+        code: 'HAS_HISTORY',
+      });
+    }
+
+    const pool = await getPool();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM customer_verifications WHERE customer_id = $1 AND organization_id = $2', [
+        customerId,
+        req.auth.organizationId,
+      ]);
+      await client.query('DELETE FROM customer_relationships WHERE customer_id = $1 AND organization_id = $2', [
+        customerId,
+        req.auth.organizationId,
+      ]);
+      await client.query('DELETE FROM communications WHERE customer_id = $1 AND organization_id = $2', [
+        customerId,
+        req.auth.organizationId,
+      ]);
+      await client.query('DELETE FROM customers WHERE id = $1 AND organization_id = $2', [
+        customerId,
+        req.auth.organizationId,
+      ]);
+      await writeAuditLog(client, {
+        organizationId: req.auth.organizationId,
+        actorUserId: req.auth.userId,
+        action: 'customer.deleted',
+        resourceType: 'customer',
+        resourceId: customerId,
+        reason: validReason,
+        beforeState: {
+          id: targetCustomer.id,
+          customer_code: targetCustomer.customer_code,
+          full_name: targetCustomer.full_name,
+          phone: targetCustomer.phone,
+        },
+        req,
+      });
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    res.json({ deleted: true, id: customerId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const PORTAL_PROVISION_ROLES = ['platform_super_admin', 'super_admin', 'business_owner', 'branch_manager', 'loan_officer'];
+
+function generateReadableTempPassword(length = 8) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  const bytes = crypto.randomBytes(length);
+  for (let i = 0; i < length; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+// Staff-provisioned Customer Portal Login (Option 1: Phone + One-Time Temp Password)
+router.post('/:id/portal-access', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
+  try {
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (!PORTAL_PROVISION_ROLES.includes(roleSlug)) {
+      return res.status(403).json({ error: 'Forbidden: role cannot provision customer portal access' });
+    }
+
+    const customerId = Number(req.params.id);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: '',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const custRes = await query(`SELECT * FROM customers WHERE id = $1 AND ${scope.clause}`, [
+      customerId,
+      ...scope.params,
+    ]);
+    const customer = custRes.rows[0];
+    if (!customer) return res.status(404).json({ error: 'Customer not found' });
+
+    const normalizedPhone = normalizeIndianPhone(customer.phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({
+        error: 'Customer must have a valid 10-digit Indian mobile number before enabling portal access',
+      });
+    }
+
+    const tempPassword = generateReadableTempPassword(8);
+    const passwordHash = await bcrypt.hash(tempPassword, 10);
+
+    const existingRes = await query(
+      `SELECT id FROM customer_portal_accounts WHERE customer_id = $1 AND organization_id = $2`,
+      [customerId, req.auth.organizationId]
+    );
+
+    if (existingRes.rows[0]) {
+      await query(
+        `UPDATE customer_portal_accounts
+         SET login_phone = $1,
+             password_hash = $2,
+             must_change_password = TRUE,
+             is_active = TRUE,
+             disabled_reason = NULL,
+             provisioned_by = $3,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $4`,
+        [normalizedPhone, passwordHash, req.auth.userId, existingRes.rows[0].id]
+      );
+    } else {
+      await query(
+        `INSERT INTO customer_portal_accounts
+         (organization_id, customer_id, login_phone, password_hash, must_change_password, is_active, provisioned_by)
+         VALUES ($1, $2, $3, $4, TRUE, TRUE, $5)`,
+        [req.auth.organizationId, customerId, normalizedPhone, passwordHash, req.auth.userId]
+      );
+    }
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: existingRes.rows[0] ? 'customer_portal.password_reset' : 'customer_portal.provisioned',
+      resourceType: 'customer_portal',
+      resourceId: customerId,
+      afterState: { login_phone: normalizedPhone, must_change_password: true, is_active: true },
+      req,
+    });
+
+    res.status(201).json({
+      loginPhone: normalizedPhone,
+      temporaryPassword: tempPassword,
+      mustChangePassword: true,
+    });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Another customer in this organization already uses this phone for portal login' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Disable / Re-enable Customer Portal Access (mandatory reason)
+router.patch('/:id/portal-access/status', authenticateToken, requirePermission('customers', 'edit'), async (req, res) => {
+  try {
+    const roleSlug = req.auth.roleSlug || req.auth.user?.role;
+    if (!PORTAL_PROVISION_ROLES.includes(roleSlug)) {
+      return res.status(403).json({ error: 'Forbidden: role cannot modify customer portal access' });
+    }
+
+    const { is_active, reason } = req.body || {};
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ error: 'is_active boolean is required' });
+    }
+    const validReason = validateAuditReason(reason);
+    if (!validReason) {
+      return res.status(400).json({ error: 'A reason (at least 5 characters) is required.' });
+    }
+
+    const customerId = Number(req.params.id);
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: '',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+    const custRes = await query(`SELECT id FROM customers WHERE id = $1 AND ${scope.clause}`, [
+      customerId,
+      ...scope.params,
+    ]);
+    if (!custRes.rows[0]) return res.status(404).json({ error: 'Customer not found' });
+
+    const beforeRes = await query(
+      `SELECT id, is_active FROM customer_portal_accounts WHERE customer_id = $1 AND organization_id = $2`,
+      [customerId, req.auth.organizationId]
+    );
+    if (!beforeRes.rows[0]) {
+      return res.status(404).json({ error: 'Customer portal account has not been provisioned yet' });
+    }
+
+    const { rows } = await query(
+      `UPDATE customer_portal_accounts
+       SET is_active = $1,
+           disabled_reason = $2,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3
+       RETURNING id, login_phone, is_active, must_change_password, last_login_at, disabled_reason`,
+      [is_active, is_active ? null : validReason, beforeRes.rows[0].id]
+    );
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: is_active ? 'customer_portal.enabled' : 'customer_portal.disabled',
+      resourceType: 'customer_portal',
+      resourceId: customerId,
+      reason: validReason,
+      beforeState: { is_active: beforeRes.rows[0].is_active },
+      afterState: { is_active },
+      req,
+    });
+
+    res.json({ portal_account: rows[0] });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
