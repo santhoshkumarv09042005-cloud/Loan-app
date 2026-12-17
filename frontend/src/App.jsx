@@ -22,9 +22,6 @@ import {
   Sun,
   Moon,
   Monitor,
-  PanelLeftClose,
-  PanelLeftOpen,
-  MoreHorizontal,
 } from 'lucide-react';
 import { apiFetch } from './api/client';
 import { translations } from './i18n/translations';
@@ -76,7 +73,6 @@ export default function App() {
   const [lang, setLang] = useState('en');
   const [activeTab, setActiveTab] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [dashboardData, setDashboardData] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -251,23 +247,14 @@ export default function App() {
     <div className="app-shell">
       {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
 
-      {/* Sidebar (220px collapsible, no top navbar) */}
-      <aside className={`sidebar ${sidebarOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}>
+      {/* Sidebar */}
+      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
           <div className="brand-mark">FP</div>
           <div className="brand-text">
             <div className="brand-name">FinancePro</div>
             <div className="brand-sub tamil-text">{organization?.name || t.brandSub}</div>
           </div>
-          <button
-            type="button"
-            className="sidebar-collapse-btn hide-mobile"
-            onClick={() => setSidebarCollapsed((c) => !c)}
-            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-          </button>
         </div>
 
         <nav className="sidebar-nav" aria-label="Primary">
@@ -329,58 +316,222 @@ export default function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="sidebar-footer-row" style={{ width: '100%' }}>
-            <ThemeToggle />
-            {!sidebarCollapsed && (
-              <div className="lang-toggle" style={{ marginLeft: 'auto' }}>
+          <div className="sidebar-footer-row">
+            <span className="sidebar-footer-meta">
+              <Database size={13} />
+              <span>{dbEngine.includes('pg-mem') ? 'PostgreSQL (Mem)' : 'PostgreSQL'}</span>
+            </span>
+            <span className="pill-meta pill-meta-primary" style={{ textTransform: 'uppercase', fontSize: 10 }}>
+              {operatingMode}
+            </span>
+          </div>
+          <div className="sidebar-user-name">{user.name}</div>
+          <div className="sidebar-user-meta">
+            {operatingMode !== 'solo' && user.branch_name ? `${user.branch_name} • ` : ''}
+            {user.role}
+          </div>
+          <button className="btn btn-sm btn-secondary btn-block" onClick={handleSignOut}>
+            <LogOut size={14} />
+            {t.actions.signOut}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="main-area">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              className="mobile-menu-btn"
+              onClick={() => setSidebarOpen(!sidebarOpen)}
+              aria-label="Toggle navigation"
+            >
+              <Menu size={19} strokeWidth={1.8} />
+            </button>
+            <div className="topbar-title-group">
+              <div className="topbar-title tamil-text">{activeNavLabel}</div>
+              <div className="topbar-subtitle hide-mobile tamil-text">
+                <span>{organization?.name || 'FinancePro'}</span>
+                {operatingMode !== 'solo' && user.branch_name && (
+                  <>
+                    <span className="topbar-sep" aria-hidden="true">·</span>
+                    <span>{user.branch_name}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="topbar-right">
+            <div className="topbar-utility-group">
+              {/* Notifications */}
+              <div className="dropdown-wrap" ref={notifRef}>
                 <button
                   type="button"
+                  className="icon-btn topbar-control"
+                  onClick={() => setNotifOpen((o) => !o)}
+                  aria-label="Notifications"
+                >
+                  <Bell size={16} strokeWidth={1.75} />
+                  {notifications.length > 0 && <span className="icon-btn-dot" />}
+                </button>
+                {notifOpen && (
+                  <div className="dropdown-menu" style={{ minWidth: 280 }}>
+                    <div className="dropdown-header">
+                      {lang === 'ta' ? 'அறிவிப்புகள்' : 'Notifications'}
+                    </div>
+                    {notifications.length === 0 && (
+                      <div className="dropdown-item" style={{ cursor: 'default', color: 'var(--text-muted)' }}>
+                        {lang === 'ta' ? 'புதிய அறிவிப்புகள் இல்லை' : 'All clear — no alerts'}
+                      </div>
+                    )}
+                    {notifications.map((n) => (
+                      <div
+                        key={n.id}
+                        className="dropdown-item"
+                        style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2, cursor: 'default' }}
+                      >
+                        <div className="row row-gap-2">
+                          <span
+                            className="chart-legend-dot"
+                            style={{
+                              background:
+                                n.tone === 'danger'
+                                  ? 'var(--danger)'
+                                  : n.tone === 'warning'
+                                    ? 'var(--warning)'
+                                    : 'var(--primary)',
+                            }}
+                          />
+                          <span className="font-semibold text-sm tamil-text">{n.title}</span>
+                        </div>
+                        <span className="text-sm" style={{ color: 'var(--text-muted)', paddingLeft: 17 }}>
+                          {n.desc}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop Theme toggle (hidden on mobile; inside Profile menu) */}
+              <ThemeToggle className="hide-mobile topbar-control" />
+
+              {/* Language toggle (EN | த on mobile, EN | தமிழ் on desktop) */}
+              <div className="lang-toggle topbar-lang">
+                <button
                   className={`lang-btn ${lang === 'en' ? 'active' : ''}`}
                   onClick={() => setLang('en')}
                 >
                   EN
                 </button>
                 <button
-                  type="button"
                   className={`lang-btn tamil-text ${lang === 'ta' ? 'active' : ''}`}
                   onClick={() => setLang('ta')}
                   aria-label="தமிழ்"
                 >
-                  த
+                  <span className="hide-mobile">தமிழ்</span>
+                  <span className="show-mobile">த</span>
                 </button>
               </div>
-            )}
-          </div>
-          <div className="sidebar-user-info">
-            <div className="sidebar-footer-row">
-              <span className="sidebar-footer-meta">
-                <Database size={13} />
-                <span>{dbEngine.includes('pg-mem') ? 'PostgreSQL (Mem)' : 'PostgreSQL'}</span>
-              </span>
-              <span className="chip chip-primary" style={{ textTransform: 'uppercase', fontSize: 10, padding: '2px 7px' }}>
-                {operatingMode}
-              </span>
             </div>
-            <div className="sidebar-user-name" style={{ marginTop: 6 }}>{user.name}</div>
-            <div className="sidebar-user-meta">
-              {operatingMode !== 'solo' && user.branch_name ? `${user.branch_name} • ` : ''}
-              {user.role}
-            </div>
-          </div>
-          <button
-            className="btn btn-sm btn-secondary btn-block"
-            onClick={handleSignOut}
-            title={t.actions.signOut}
-            aria-label={t.actions.signOut}
-          >
-            <LogOut size={14} />
-            <span className="sidebar-footer-label">{t.actions.signOut}</span>
-          </button>
-        </div>
-      </aside>
 
-      {/* Main Content (No Top Navbar) */}
-      <div className={`main-area ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+            <span className="topbar-divider hide-mobile" aria-hidden="true" />
+
+            {/* Profile menu */}
+            <div className="dropdown-wrap" ref={profileRef}>
+              <button
+                type="button"
+                className="profile-chip topbar-profile"
+                onClick={() => setProfileOpen((o) => !o)}
+                aria-label="Account menu"
+              >
+                <Avatar name={user.name} />
+                <div className="topbar-profile-meta hide-mobile">
+                  <span className="profile-chip-name truncate">{user.name}</span>
+                  <span className="topbar-profile-role">{user.role}</span>
+                </div>
+                <ChevronDown size={14} className="hide-mobile" style={{ color: 'var(--text-muted)' }} />
+              </button>
+              {profileOpen && (
+                <div className="dropdown-menu" style={{ minWidth: 240 }}>
+                  <div className="dropdown-header">{lang === 'ta' ? 'கணக்கு' : 'Account'}</div>
+                  <div className="dropdown-item" style={{ cursor: 'default', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
+                    <span className="font-semibold text-md">{user.name}</span>
+                    <span className="text-sm" style={{ color: 'var(--text-muted)' }}>{user.email || ''}</span>
+                  </div>
+                  <div className="dropdown-divider" />
+                  <div className="dropdown-item" style={{ cursor: 'default' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>{lang === 'ta' ? 'பங்கு' : 'Role'}</span>
+                    <span className="grow" />
+                    <span className="pill-meta pill-meta-primary">{user.role}</span>
+                  </div>
+                  {operatingMode !== 'solo' && user.branch_name && (
+                    <div className="dropdown-item" style={{ cursor: 'default' }}>
+                      <span style={{ color: 'var(--text-muted)' }}>{lang === 'ta' ? 'கிளை' : 'Branch'}</span>
+                      <span className="grow" />
+                      <span className="pill-meta">{user.branch_name}</span>
+                    </div>
+                  )}
+                  <div className="dropdown-item" style={{ cursor: 'default' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>{lang === 'ta' ? 'வரம்பு' : 'Scope'}</span>
+                    <span className="grow" />
+                    <span className="pill-meta" style={{ textTransform: 'uppercase' }}>{recordScope}</span>
+                  </div>
+                  <div className="dropdown-divider" />
+                  <div className="menu-label">{lang === 'ta' ? 'தீம்' : 'Theme'}</div>
+                  <div className="theme-segmented" role="group" aria-label="Theme selection">
+                    <button
+                      type="button"
+                      className={`theme-seg-btn ${theme === 'light' ? 'active' : ''}`}
+                      onClick={() => setTheme('light')}
+                    >
+                      <Sun size={13} />
+                      <span>{lang === 'ta' ? 'ஒளி' : 'Light'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`theme-seg-btn ${theme === 'dark' ? 'active' : ''}`}
+                      onClick={() => setTheme('dark')}
+                    >
+                      <Moon size={13} />
+                      <span>{lang === 'ta' ? 'இருள்' : 'Dark'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`theme-seg-btn ${theme === 'system' ? 'active' : ''}`}
+                      onClick={() => setTheme('system')}
+                    >
+                      <Monitor size={13} />
+                      <span>{lang === 'ta' ? 'கணினி' : 'System'}</span>
+                    </button>
+                  </div>
+                  {can('settings', 'view') && (
+                    <>
+                      <div className="dropdown-divider" />
+                      <button
+                        type="button"
+                        className="dropdown-item"
+                        onClick={() => {
+                          setProfileOpen(false);
+                          setActiveTab('settings');
+                        }}
+                      >
+                        <Settings size={14} />
+                        {lang === 'ta' ? 'கணக்கு அமைப்புகள்' : 'Account Settings'}
+                      </button>
+                    </>
+                  )}
+                  <div className="dropdown-divider" />
+                  <button className="dropdown-item" onClick={handleSignOut} style={{ color: 'var(--danger)' }}>
+                    <LogOut size={14} />
+                    {t.actions.signOut}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
 
         <main className="workspace">
           {activeTab === 'dashboard' && (
@@ -558,38 +709,6 @@ export default function App() {
           </button>
         </div>
       )}
-
-      {/* Mobile Bottom Navigation */}
-      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
-        {navItems.slice(0, 4).map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={`mobile-bottom-item ${isActive ? 'active' : ''}`}
-              onClick={() => {
-                setActiveTab(item.id);
-                setSidebarOpen(false);
-              }}
-              aria-current={isActive ? 'page' : undefined}
-            >
-              <Icon size={18} strokeWidth={isActive ? 2.1 : 1.7} />
-              <span className="tamil-text">{item.label}</span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          className={`mobile-bottom-item ${sidebarOpen ? 'active' : ''}`}
-          onClick={() => setSidebarOpen((o) => !o)}
-          aria-label={lang === 'ta' ? 'மேலும்' : 'More'}
-        >
-          <MoreHorizontal size={18} strokeWidth={1.7} />
-          <span className="tamil-text">{lang === 'ta' ? 'மேலும்' : 'More'}</span>
-        </button>
-      </nav>
     </div>
   );
 }
