@@ -240,8 +240,8 @@ async function createLoan(pool, data) {
       const firstPaid = calc.schedule[0];
       await pool.query(
         `INSERT INTO payments
-         (organization_id, branch_id, receipt_number, loan_id, customer_id, amount, principal_component, interest_component, payment_mode, reference_no, payment_date, notes, recorded_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+         (organization_id, branch_id, receipt_number, loan_id, customer_id, amount, principal_component, interest_component, allocation_penalty, allocation_interest, allocation_principal, status, payment_mode, reference_no, payment_date, notes, recorded_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$8,$7,'completed',$9,$10,$11,$12,$13)`,
         [
           data.organization_id,
           data.branch_id,

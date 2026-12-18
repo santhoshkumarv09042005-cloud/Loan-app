@@ -102,7 +102,8 @@ export async function initDatabase() {
         ('loan_products', 'view', 'View loan product templates'),
         ('loan_products', 'create', 'Create loan product templates'),
         ('loan_products', 'edit', 'Update loan product templates'),
-        ('loans', 'edit', 'Edit draft loans and advance pipeline stages')
+        ('loans', 'edit', 'Edit draft loans and advance pipeline stages'),
+        ('payments', 'reverse', 'Reverse a completed payment with mandatory audit reason')
       ON CONFLICT (module, action) DO NOTHING
     `);
     await activePool.query(`
@@ -114,6 +115,7 @@ export async function initDatabase() {
         OR (p.module = 'customers' AND p.action = 'delete')
         OR (p.module = 'loan_products' AND p.action IN ('view', 'create', 'edit'))
         OR (p.module = 'loans' AND p.action = 'edit')
+        OR (p.module = 'payments' AND p.action = 'reverse')
       )
       WHERE r.slug = 'business_owner'
       ON CONFLICT (role_id, permission_id) DO NOTHING
@@ -209,6 +211,7 @@ export async function seedOrganizationRoles(pool, organizationId) {
         ['loan_products', 'view'],
         ['payments', 'view'],
         ['payments', 'create'],
+        ['payments', 'reverse'],
         ['communications', 'view'],
         ['communications', 'create'],
         ['communications', 'edit'],
@@ -235,6 +238,7 @@ export async function seedOrganizationRoles(pool, organizationId) {
         ['loan_products', 'view'],
         ['payments', 'view'],
         ['payments', 'create'],
+        ['payments', 'reverse'],
         ['communications', 'view'],
         ['communications', 'create'],
         ['communications', 'edit'],
@@ -256,6 +260,7 @@ export async function seedOrganizationRoles(pool, organizationId) {
         ['loan_products', 'view'],
         ['payments', 'view'],
         ['payments', 'create'],
+        ['payments', 'reverse'],
         ['communications', 'view'],
         ['communications', 'create'],
         ['communications', 'edit'],
@@ -741,21 +746,27 @@ async function seedDatabase(pool) {
 
   // Seed Payments
   const paymentsSeed = [
-    ['RCPT-2601', loanIds[0], customerIds[0], 45840, 39000, 6840, 'UPI', 'UPI/6289104421', '2026-11-15', 'November EMI received on time'],
-    ['RCPT-2602', loanIds[1], customerIds[1], 34500, 30000, 4500, 'NEFT', 'NEFT-SBIN004912', '2026-11-10', 'Monthly installment'],
-    ['RCPT-2603', loanIds[2], customerIds[2], 23278, 18800, 4478, 'Cash', 'CASH-BR-109', '2026-10-06', 'Paid at Chennai branch'],
-    ['RCPT-2604', loanIds[3], customerIds[3], 26181, 25000, 1181, 'UPI', 'UPI/6301198223', '2026-12-01', 'Final settlement EMI'],
-    ['RCPT-2605', loanIds[4], customerIds[4], 40333, 33333, 7000, 'UPI', 'UPI/6294401129', '2026-11-12', '2nd installment cleared'],
+    ['FP-2026-0001', loanIds[0], customerIds[0], 45840, 39000, 6840, 'UPI', 'UPI/6289104421', '2026-11-15', 'November EMI received on time'],
+    ['FP-2026-0002', loanIds[1], customerIds[1], 34500, 30000, 4500, 'NEFT', 'NEFT-SBIN004912', '2026-11-10', 'Monthly installment'],
+    ['FP-2026-0003', loanIds[2], customerIds[2], 23278, 18800, 4478, 'Cash', 'CASH-BR-109', '2026-10-06', 'Paid at Chennai branch'],
+    ['FP-2026-0004', loanIds[3], customerIds[3], 26181, 25000, 1181, 'UPI', 'UPI/6301198223', '2026-12-01', 'Final settlement EMI'],
+    ['FP-2026-0005', loanIds[4], customerIds[4], 40333, 33333, 7000, 'UPI', 'UPI/6294401129', '2026-11-12', '2nd installment cleared'],
   ];
 
   for (const p of paymentsSeed) {
     await pool.query(
       `INSERT INTO payments
-       (organization_id, branch_id, receipt_number, loan_id, customer_id, amount, principal_component, interest_component, payment_mode, reference_no, payment_date, notes, recorded_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+       (organization_id, branch_id, receipt_number, loan_id, customer_id, amount, principal_component, interest_component, allocation_penalty, allocation_interest, allocation_principal, status, payment_mode, reference_no, payment_date, notes, recorded_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$8,$7,'completed',$9,$10,$11,$12,$13)`,
       [orgId, branchId, ...p, adminUserId]
     );
   }
+  await pool.query(
+    `INSERT INTO receipt_counters (organization_id, year, last_seq)
+     VALUES ($1, 2026, $2)
+     ON CONFLICT (organization_id, year) DO UPDATE SET last_seq = GREATEST(receipt_counters.last_seq, EXCLUDED.last_seq)`,
+    [orgId, paymentsSeed.length]
+  );
 
   // Seed Communications & Promise-to-Pay
   const commsSeed = [
