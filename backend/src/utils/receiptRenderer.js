@@ -1,6 +1,12 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { toPaise, fromPaise } from './loanMath.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const BUNDLED_FONTS_DIR = path.resolve(__dirname, '../assets/fonts');
 
 const ONES = [
   '', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
@@ -91,12 +97,18 @@ export function formatINRFromPaise(paise) {
   return '₹' + rupees.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function resolveFontPath(filename, systemFallback) {
+  const bundled = path.join(BUNDLED_FONTS_DIR, filename);
+  if (fs.existsSync(bundled)) return bundled;
+  return systemFallback;
+}
+
 let cachedFontCss = null;
 export function getEmbeddedFontCss() {
   if (cachedFontCss !== null) return cachedFontCss;
-  const interPath = '/usr/share/fonts/inter/InterVariable.ttf';
-  const tamilRegPath = '/usr/share/fonts/noto/NotoSansTamil-Regular.ttf';
-  const tamilBoldPath = '/usr/share/fonts/noto/NotoSansTamil-Bold.ttf';
+  const interPath = resolveFontPath('InterVariable.ttf', '/usr/share/fonts/inter/InterVariable.ttf');
+  const tamilRegPath = resolveFontPath('NotoSansTamil-Regular.ttf', '/usr/share/fonts/noto/NotoSansTamil-Regular.ttf');
+  const tamilBoldPath = resolveFontPath('NotoSansTamil-Bold.ttf', '/usr/share/fonts/noto/NotoSansTamil-Bold.ttf');
 
   const rules = [];
   if (fs.existsSync(interPath)) {
@@ -340,11 +352,39 @@ h1{font-size:23px;font-weight:800}
 let browserPromise = null;
 async function getBrowser() {
   if (!browserPromise) {
-    const executablePath = process.env.CHROMIUM_PATH || (fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
-    browserPromise = chromium.launch({
-      ...(executablePath ? { executablePath } : {}),
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+    browserPromise = (async () => {
+      if (process.env.CHROMIUM_PATH) {
+        return chromium.launch({
+          executablePath: process.env.CHROMIUM_PATH,
+          headless: true,
+          args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+        });
+      }
+
+      const isServerless = Boolean(
+        process.env.VERCEL ||
+          process.env.AWS_LAMBDA_FUNCTION_NAME ||
+          process.env.NODE_ENV === 'production'
+      );
+      if (!isServerless && fs.existsSync('/usr/bin/chromium')) {
+        return chromium.launch({
+          executablePath: '/usr/bin/chromium',
+          headless: true,
+          args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+        });
+      }
+
+      // Serverless / Vercel production: use @sparticuz/chromium
+      const sparticuz = (await import('@sparticuz/chromium')).default;
+      const executablePath = await sparticuz.executablePath();
+      return chromium.launch({
+        executablePath,
+        headless: true,
+        args: [...sparticuz.args, '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+      });
+    })().catch((err) => {
+      browserPromise = null;
+      throw err;
     });
   }
   return browserPromise;
