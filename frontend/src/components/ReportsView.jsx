@@ -137,6 +137,8 @@ export default function ReportsView({ lang, refreshKey }) {
         a.click();
         URL.revokeObjectURL(url);
       }
+    } catch (err) {
+      setError(err.message || 'PDF export failed');
     } finally {
       setExporting(false);
     }
@@ -271,6 +273,8 @@ export default function ReportsView({ lang, refreshKey }) {
           filename: 'financepro-portfolio-report.pdf',
         });
       }
+    } catch (err) {
+      setError(err.message || 'PDF export failed');
     } finally {
       setExporting(false);
     }
