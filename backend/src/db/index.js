@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import dns from 'node:dns';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -34,12 +35,36 @@ export async function initDatabase() {
         const sanitizedConn = connectionString.replace(/([?&])channel_binding=require(&?)/i, (m, p1, p2) =>
           p2 ? p1 : ''
         );
-        const pool = new Pool({
+        let pool = new Pool({
           connectionString: sanitizedConn,
           connectionTimeoutMillis: 10000,
           ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}),
         });
-        await pool.query('SELECT 1');
+        try {
+          await pool.query('SELECT 1');
+        } catch (connErr) {
+          if (connErr?.code === 'ENOTFOUND' && connErr?.hostname) {
+            await pool.end().catch(() => {});
+            const resolver = new dns.Resolver();
+            resolver.setServers(['8.8.8.8', '1.1.1.1']);
+            const addrs = await new Promise((resolve, reject) =>
+              resolver.resolve4(connErr.hostname, (e, ips) => (e ? reject(e) : resolve(ips)))
+            );
+            const parsedUrl = new URL(sanitizedConn);
+            pool = new Pool({
+              host: addrs[0],
+              port: Number(parsedUrl.port || 5432),
+              user: decodeURIComponent(parsedUrl.username),
+              password: decodeURIComponent(parsedUrl.password),
+              database: parsedUrl.pathname.replace(/^\//, ''),
+              connectionTimeoutMillis: 10000,
+              ssl: { rejectUnauthorized: false, servername: connErr.hostname },
+            });
+            await pool.query('SELECT 1');
+          } else {
+            throw connErr;
+          }
+        }
         activePool = pool;
         dbEngine = 'postgres';
         console.log('[DB] Connected to PostgreSQL:', connectionString.replace(/:[^:@]+@/, ':***@'));
