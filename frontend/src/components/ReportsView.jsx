@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Download, FileText, AlertTriangle, Inbox } from 'lucide-react';
-import { apiFetch } from '../api/client';
+import { Download, FileText, FileSpreadsheet, AlertTriangle, Inbox } from 'lucide-react';
+import { apiFetch, getToken, getActiveManagedOrg } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { DonutChart, BarChart, EmptyState, Skeleton, SegmentedControl, Money } from './ui';
@@ -142,6 +142,44 @@ export default function ReportsView({ lang, refreshKey }) {
     }
   }
 
+  async function handleExportXlsx() {
+    setExporting(true);
+    setError(null);
+    try {
+      const token = getToken();
+      const managedOrg = getActiveManagedOrg();
+      const headers = {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(managedOrg?.id ? { 'X-Organization-Id': String(managedOrg.id) } : {}),
+      };
+      const res = await fetch('/api/reports/export-xlsx', { headers });
+      if (!res.ok) {
+        let msg = 'Failed to export Excel';
+        try {
+          const d = await res.json();
+          if (d?.error) msg = d.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      const cd = res.headers.get('content-disposition') || '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const filename = match?.[1] || `financepro-loan-ledger-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message || 'Excel export failed');
+    } finally {
+      setExporting(false);
+    }
+  }
+
   async function handleExportPdf() {
     setExporting(true);
     try {
@@ -235,6 +273,44 @@ export default function ReportsView({ lang, refreshKey }) {
     }
   }
 
+  async function handleExportXlsx() {
+    setExporting(true);
+    setError(null);
+    try {
+      const token = getToken();
+      const managedOrg = getActiveManagedOrg();
+      const headers = {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(managedOrg?.id ? { 'X-Organization-Id': String(managedOrg.id) } : {}),
+      };
+      const res = await fetch('/api/reports/export-xlsx', { headers });
+      if (!res.ok) {
+        let msg = 'Failed to export Excel';
+        try {
+          const d = await res.json();
+          if (d?.error) msg = d.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      const cd = res.headers.get('content-disposition') || '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const filename = match?.[1] || `financepro-loan-ledger-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message || 'Excel export failed');
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const tabOptions = [
     { value: 'collections', label: rt.collectionsTab },
     { value: 'overdue', label: rt.overdueTab },
@@ -248,14 +324,18 @@ export default function ReportsView({ lang, refreshKey }) {
         <div className="row row-gap-2 row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
           <SegmentedControl options={tabOptions} value={tab} onChange={setTab} />
           {canExport && (
-            <div className="row row-gap-2">
+            <div className="row row-gap-2 row-wrap">
+              <button type="button" className="btn btn-primary" onClick={handleExportXlsx} disabled={exporting || loading}>
+                <FileSpreadsheet size={16} />
+                {rt.exportXlsx}
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={handleExportPdf} disabled={exporting || loading}>
+                <FileText size={16} />
+                {rt.exportPdf}
+              </button>
               <button type="button" className="btn btn-secondary" onClick={handleExportCsv} disabled={exporting || loading}>
                 <Download size={16} />
                 {rt.exportCsv}
-              </button>
-              <button type="button" className="btn btn-primary" onClick={handleExportPdf} disabled={exporting || loading}>
-                <FileText size={16} />
-                {rt.exportPdf}
               </button>
             </div>
           )}

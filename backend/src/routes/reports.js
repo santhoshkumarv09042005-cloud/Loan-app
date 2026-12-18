@@ -4,6 +4,7 @@ import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
 import { writeAuditLog } from '../utils/audit.js';
 import { toPaise, fromPaise, toIsoDate, calculateOverduePenaltyPaise } from '../utils/loanMath.js';
+import { buildLoanLedgerWorkbook, DEFAULT_XLSX_ROW_CAP } from '../utils/xlsxLedger.js';
 
 const router = express.Router();
 
@@ -352,6 +353,79 @@ router.get('/portfolio', authenticateToken, requirePermission('reports', 'view')
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/export-xlsx', authenticateToken, requirePermission('reports', 'export'), async (req, res) => {
+  try {
+    const loanScope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 1,
+    });
+
+    const rowCap = Number(req.query.row_cap) > 0 ? Math.min(DEFAULT_XLSX_ROW_CAP, Number(req.query.row_cap)) : DEFAULT_XLSX_ROW_CAP;
+
+    const [orgRes, rowsRes, colRes] = await Promise.all([
+      query(`SELECT name FROM organizations WHERE id = $1`, [req.auth.organizationId]),
+      query(
+        `SELECT l.loan_number, c.full_name, c.tamil_name, c.phone, l.loan_type,
+                l.principal_amount, l.principal_paid,
+                l.total_interest, l.interest_paid,
+                l.interest_rate, l.rate_period, l.status, l.next_due_date
+         FROM loans l
+         JOIN customers c ON c.id = l.customer_id AND c.organization_id = l.organization_id
+         WHERE ${loanScope.clause}
+         ORDER BY l.id ASC
+         LIMIT ${rowCap + 1}`,
+        loanScope.params
+      ),
+      query(
+        `SELECT COALESCE(SUM(p.amount), 0)::numeric AS total_collected
+         FROM payments p
+         JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
+         WHERE ${loanScope.clause} AND p.status = 'completed'`,
+        loanScope.params
+      ),
+    ]);
+
+    const organizationName = orgRes.rows[0]?.name || 'FinancePro';
+    const totalCompletedCollected = Number(colRes.rows[0]?.total_collected || 0);
+
+    const { workbook, filename } = await buildLoanLedgerWorkbook({
+      organizationName,
+      rows: rowsRes.rows,
+      totalCompletedCollected,
+      rowCap,
+    });
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'report.exported',
+      resourceType: 'report',
+      resourceId: 'loan-ledger-xlsx',
+      afterState: {
+        format: 'xlsx',
+        rowCount: Math.min(rowsRes.rows.length, rowCap),
+        capped: rowsRes.rows.length > rowCap,
+        recordScope: req.auth.recordScope,
+      },
+      req,
+    });
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    await workbook.xlsx.write(res);
+    return res.end();
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 
