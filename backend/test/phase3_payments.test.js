@@ -12,7 +12,7 @@ import app from '../src/index.js';
 import { resetDatabaseForTests, getPool, seedOrganizationRoles, seedDefaultLoanProducts } from '../src/db/index.js';
 import { runMigrations, rollbackMigration } from '../src/db/migrate.js';
 import { signToken, signCustomerToken } from '../src/middleware/auth.js';
-import { allocatePayment } from '../src/utils/loanMath.js';
+import { allocatePayment, recomputeLoanFromPayments, toIsoDate } from '../src/utils/loanMath.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -541,5 +541,35 @@ describe('Phase 3 (Part 1) — Payments, Idempotency, Reversal & Migrations', ()
       `SELECT column_name FROM information_schema.columns WHERE table_name = 'payments' AND column_name = 'idempotency_key'`
     );
     assert.equal(colCheck.rows.length, 0);
+  });
+
+  it('recomputeLoanFromPayments & toIsoDate handle JS Date objects from pg without producing "Sat Oct 10"', () => {
+    const oct10 = new Date(2026, 9, 10); // String(oct10).slice(0, 10) === "Sat Oct 10"
+    const nov10 = new Date(2026, 10, 10);
+    assert.equal(toIsoDate(oct10), '2026-10-10');
+    assert.equal(toIsoDate(nov10), '2026-11-10');
+
+    const recomputed = recomputeLoanFromPayments({
+      loan: { id: 1, principal_amount: 1000, total_interest: 100 },
+      schedule: [
+        { id: 1, installment_no: 1, due_date: oct10, principal_due: 500, interest_due: 50 },
+        { id: 2, installment_no: 2, due_date: nov10, principal_due: 500, interest_due: 50 },
+      ],
+      completedPayments: [
+        {
+          id: 10,
+          payment_date: oct10,
+          allocation_penalty: 0,
+          allocation_interest: 50,
+          allocation_principal: 500,
+        },
+      ],
+      asOfDate: new Date(2026, 9, 15),
+    });
+
+    assert.equal(recomputed.next_due_date, '2026-11-10');
+    assert.equal(recomputed.schedule_states[0].paid_date, '2026-10-10');
+    assert.equal(recomputed.schedule_states[0].status, 'paid');
+    assert.equal(recomputed.schedule_states[1].paid_date, null);
   });
 });

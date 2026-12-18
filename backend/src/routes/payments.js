@@ -9,6 +9,7 @@ import {
   generateBilingualReminder,
   toPaise,
   fromPaise,
+  toIsoDate,
 } from '../utils/loanMath.js';
 import { writeAuditLog, validateAuditReason } from '../utils/audit.js';
 
@@ -32,7 +33,8 @@ function getEffectiveRoleSlug(auth) {
 }
 
 async function generateAtomicReceiptNumber(client, organizationId, payDateStr) {
-  const parsedYear = Number(String(payDateStr || new Date().toISOString().slice(0, 10)).slice(0, 4));
+  const iso = toIsoDate(payDateStr, toIsoDate(new Date()));
+  const parsedYear = Number(iso.slice(0, 4));
   const year = Number.isInteger(parsedYear) && parsedYear >= 2000 ? parsedYear : new Date().getUTCFullYear();
   const { rows } = await client.query(
     `INSERT INTO receipt_counters (organization_id, year, last_seq)
@@ -54,7 +56,7 @@ function buildPaymentResponsePayload(payment, loan, remainingPrincipal, remainin
     principalDue: payment.allocation_principal ?? payment.principal_component,
     interestDue: payment.allocation_interest ?? payment.interest_component,
     totalDue: payment.amount,
-    dueDate: String(payment.payment_date).slice(0, 10),
+    dueDate: toIsoDate(payment.payment_date, ''),
     tone: 'receipt',
     language: 'bilingual',
   });

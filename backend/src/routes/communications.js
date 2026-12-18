@@ -2,7 +2,7 @@ import express from 'express';
 import { query } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
-import { generateBilingualReminder } from '../utils/loanMath.js';
+import { generateBilingualReminder, toIsoDate } from '../utils/loanMath.js';
 import { writeAuditLog } from '../utils/audit.js';
 
 const router = express.Router();
@@ -93,7 +93,7 @@ router.post('/generate', authenticateToken, requirePermission('communications', 
       ? Math.max(0, Number(row.interest_due) - Number(row.interest_paid))
       : Math.max(0, Number(loan.total_interest) - Number(loan.interest_paid));
     const totalDue = +(principalDue + interestDue).toFixed(2);
-    const dueDate = row ? String(row.due_date).slice(0, 10) : String(loan.next_due_date || 'Immediate');
+    const dueDate = row ? toIsoDate(row.due_date, 'Immediate') : toIsoDate(loan.next_due_date, 'Immediate');
 
     const message = generateBilingualReminder({
       customerName: loan.full_name,

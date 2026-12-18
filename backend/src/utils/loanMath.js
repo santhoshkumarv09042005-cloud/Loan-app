@@ -206,6 +206,25 @@ export function fromPaise(paise) {
   return Math.round(Number(paise || 0)) / 100;
 }
 
+export function toIsoDate(val, fallback = null) {
+  if (val === null || val === undefined || val === '') return fallback;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return fallback;
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const str = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const parsed = new Date(str);
+  if (Number.isNaN(parsed.getTime())) return fallback;
+  const y = parsed.getFullYear();
+  const m = String(parsed.getMonth() + 1).padStart(2, '0');
+  const d = String(parsed.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /**
  * Deterministic overdue penalty calculation in integer paise.
  * Charges `latePenaltyRate`% on overdue unpaid installments past `gracePeriodDays`,
@@ -276,7 +295,7 @@ export function allocatePayment({
     throw err;
   }
 
-  const payDateStr = paymentDate || new Date().toISOString().slice(0, 10);
+  const payDateStr = toIsoDate(paymentDate, toIsoDate(new Date()));
   const unpaidSchedule = schedule
     .filter((r) => r.status !== 'paid')
     .sort((a, b) => Number(a.installment_no) - Number(b.installment_no));
@@ -385,7 +404,7 @@ export function allocatePayment({
       interest_paid: fromPaise(st.interest_paid_p),
       principal_paid: fromPaise(st.principal_paid_p),
       status: isFullyPaid ? 'paid' : 'partially_paid',
-      paid_date: isFullyPaid ? payDateStr : st.paid_date,
+      paid_date: isFullyPaid ? payDateStr : toIsoDate(st.paid_date),
     });
   }
 
@@ -447,7 +466,7 @@ export function recomputeLoanFromPayments({ loan, schedule = [], completedPaymen
   let totalPrincipalPaidP = 0;
 
   const orderedPayments = [...completedPayments].sort((a, b) => {
-    const da = String(a.payment_date || '').localeCompare(String(b.payment_date || ''));
+    const da = toIsoDate(a.payment_date, '').localeCompare(toIsoDate(b.payment_date, ''));
     if (da !== 0) return da;
     return Number(a.id) - Number(b.id);
   });
@@ -456,7 +475,7 @@ export function recomputeLoanFromPayments({ loan, schedule = [], completedPaymen
     const pPen = toPaise(p.allocation_penalty ?? 0);
     let pInt = toPaise(p.allocation_interest ?? p.interest_component ?? 0);
     let pPrin = toPaise(p.allocation_principal ?? p.principal_component ?? 0);
-    const payDateStr = String(p.payment_date || new Date().toISOString()).slice(0, 10);
+    const payDateStr = toIsoDate(p.payment_date, toIsoDate(new Date()));
 
     totalPenaltyPaidP += pPen;
     totalInterestPaidP += pInt;
@@ -497,7 +516,7 @@ export function recomputeLoanFromPayments({ loan, schedule = [], completedPaymen
     if (unpaid.length === 0) {
       newStatus = 'closed';
     } else {
-      nextDueDate = unpaid[0].due_date;
+      nextDueDate = toIsoDate(unpaid[0].due_date);
       const hasOverdue = unpaid.some((st) => {
         const due = new Date(st.due_date);
         const dueTime = Date.UTC(due.getUTCFullYear(), due.getUTCMonth(), due.getUTCDate());
