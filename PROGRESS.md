@@ -1,39 +1,33 @@
-# FinancePro — Project Progress & Phase 2 Handoff
+# FinancePro — Project Progress & AI Context
 
-*Last updated: 2026-12-16*
+*Last updated: 2026-12-17*
 
-## Completed — Phase 1 (Secure Adaptive Foundation + UI Polish)
+## 1. Current State & Branch
+- **Branch:** `ROMAABI` (merged `feat/role-based-navbar-atriowings` & closed feature branch; pending TL review → `main`).
+- **Branding:** Product **FinancePro** | Operator **Atriowings Technologies** (tenant org names preserved per workspace).
+- **Stack:** Node.js + Express + PostgreSQL (Neon) in `/home/spix/FinancePro/backend`; React + Vite + CSS design system in `/home/spix/FinancePro/frontend`.
+- **Live DB State:** Neon PostgreSQL reset & seeded via `npm run db:seed:fresh` (`scripts/seedFreshData.js`): **1 Super Admin + 5 Organizations** (`SOLO`, `SMALL`, `MEDIUM`, `ENTERPRISE`), 9 branches, 31 staff users, 33 customers, 26 loans, 22 payments, 6 customer portal accounts. See [CREDENTIALS.md](file:///home/spix/FinancePro/CREDENTIALS.md).
+- **Verification Status:** Backend `npm test` (15/15 passing across Phase 1 & Phase 2 suites); Frontend `npm run build` (0 errors).
 
-### Backend & Database
-- **PostgreSQL Connected & Migrated:** Local PostgreSQL `financepro` database configured (`DB_MODE=postgres`) and [001_phase1_foundation.sql](file:///home/spix/FinancePro/backend/migrations/001_phase1_foundation.sql) applied via [migrate.js](file:///home/spix/FinancePro/backend/src/db/migrate.js) (`npm run db:migrate`).
-  - Tables: `organizations`, `branches`, `roles`, `permissions`, `role_permissions`, `user_roles`, immutable `audit_logs` (protected by `prevent_audit_log_mutation()` PostgreSQL triggers), and `organization_id` tenant isolation across all core tables.
-- **RBAC, Scoping & Audit Logging:**
-  - [authz.js](file:///home/spix/FinancePro/backend/src/middleware/authz.js): `loadAuthContext` (with temporary role expiry handling), `requirePermission(module, action)` (deny-by-default), and `buildScopeFilter` (`own`, `assigned`, `branch`, `region`, `org`).
-  - [audit.js](file:///home/spix/FinancePro/backend/src/utils/audit.js): `writeAuditLog` helper wired into auth, customer, loan, payment, communication, workspace settings, and CSV export routes.
-  - [me.js](file:///home/spix/FinancePro/backend/src/routes/me.js) & [audit.js (route)](file:///home/spix/FinancePro/backend/src/routes/audit.js): `GET /api/me/workspace`, `PATCH /api/me/workspace/settings`, and `GET /api/audit-logs`.
-- **Automated Tests & Seeding:**
-  - [phase1_foundation.test.js](file:///home/spix/FinancePro/backend/test/phase1_foundation.test.js) (`npm test`): 4/4 tests passing (cross-tenant isolation, RBAC & record scopes, workspace mode switching, `audit_logs` immutability).
-  - [seed_demo_roles.js](file:///home/spix/FinancePro/backend/scripts/seed_demo_roles.js) (`npm run db:seed`): Idempotent seeding for `kaveri-finance` (`CHN-01`, `CUD-01`) and `vaigai-finance` across 8 ordered demo accounts (see [DEMO_CREDENTIALS.md](file:///home/spix/FinancePro/DEMO_CREDENTIALS.md)).
+## 2. Architecture & Guardrails
+- **Multi-Tenant Isolation:** Every query and table enforces `organization_id` from `req.auth` (never trust client body/query/params). Non-super-admins ignore `X-Organization-Id`.
+- **RBAC & Record Scopes:** Deny-by-default `requirePermission(module, action)` + `buildScopeFilter` (`own`, `assigned`, `branch`, `region`, `org`), `approval_limit` checks, and role-filtered navigation/landing routes across `super_admin`, `business_owner`, `branch_manager`, `loan_officer`, `collection_agent`, `auditor`, and `customer`.
+- **PRD Support Access (Sec 3.1 & 21):** Super Admin `X-Organization-Id` requires an active, non-expired, non-revoked `support_access_sessions` row (`reason` >= 5 chars, `duration_minutes` 15/30/60, `scope`: `read_only` | `full_support`). `read_only` blocks all mutating API calls (`403`) and hides all write UI/FAB controls via `isReadOnlyMode` / `canPerformWrite`.
+- **Immutable Financial & Audit Trail:** `audit_logs` protected by DB `prevent_audit_log_mutation()` triggers; mandatory reasons (>= 5 chars) on delete/deactivate/support-access; field-level `before → after` diffs (`metadata.changes`); hard delete allowed only when `can_hard_delete === true` (zero activity).
 
-### Frontend & UI
-- **Phase 1 Workspace Sync:** [WorkspaceContext.jsx](file:///home/spix/FinancePro/frontend/src/context/WorkspaceContext.jsx) + `<RequirePermission>` route guards, dynamic navigation by `operating_mode` and `permissions`, `WorkspaceSettingsView.jsx`, and `AuditLogsView.jsx`.
-- **Visual & Mobile Polish:**
-  - Default Light theme (`#FAFAFA` / `#FFFFFF` / `#1E40AF`) + Neutral Zinc Dark theme (`#09090B` / `#18181B` / `#60A5FA`) via [ThemeContext.jsx](file:///home/spix/FinancePro/frontend/src/context/ThemeContext.jsx) (`Light` / `Dark` / `System` selector in profile menu).
-  - Subtle `.glass` utility applied strictly to floating layers (topbar, sidebar drawer, dropdowns, modals, mobile FAB) with `prefers-reduced-transparency` and `@supports` fallbacks.
-  - Semantic `<Money />` component (`--money-overdue`, `--money-outstanding`, `--money-received`, `--money-muted`) with `en-IN` grouping and `tabular-nums`, plus `EN | தமிழ்` (`EN | த` on mobile) localization.
-  - Responsive mobile drawer (`<= 1024px`), bottom-right Quick Action FAB (`<= 768px`), and mobile card views verified across `320px`–`1280px` (`npm run build` passing).
+## 3. Completed Phases (Phase 1 & Phase 2)
+- **Phase 1 — Secure Adaptive Foundation:**
+  - `001_phase1_foundation.sql`: `organizations`, `branches`, `roles`, `permissions`, `role_permissions`, `user_roles`, immutable `audit_logs`, and `GET /api/me/workspace` + `PATCH /api/me/workspace/settings`.
+  - Admin-provisioned staff accounts (`POST /api/auth/register` disabled with `403`; `POST /api/users` gated to Super Admin / Business Owner).
+  - Light + Neutral Zinc Dark themes, subtle `.glass` floating layers, `<Money />` semantic INR (`₹`, `en-IN`, `tabular-nums`), and `EN | தமிழ்` localization.
+- **Phase 2 — Core Loans, Customer 360°, Portal & Super Admin Console (2026-12-17):**
+  - **Loan Products & Pipeline (`002`):** `loan_products` (daily/weekly/monthly, flat/reducing, fees, grace, rounding in `loanMath.js`), full pipeline stages (`enquiry → verification → approved → disbursed → active → closed`), `approval_limit` enforcement, and immutable `loan_term_versions`.
+  - **Customer 360° & Portal (`002`–`005`):** Guarantors/collateral/verifications, dynamic KYC (`pending` default) & dynamic `trust_score`, strict Indian mobile validation (`/^[6-9]\d{9}$/`), safe hard-delete vs soft-deactivate, and staff-provisioned Customer Portal login (`/api/customer-auth`, `/api/portal/me`) with forced first-login password change.
+  - **Super Admin Platform Console (`006`–`007`):** Separate `Dashboard` (`PlatformDashboardView.jsx`), `Organizations` (`OrganizationsView.jsx` with accurate owner/branch/staff/customer/active-loan counts), `PlatformSystemSettingsView.jsx`, atomic org+owner onboarding, and time-bound/revocable `support_access_sessions` with live countdown banner and Business Owner visibility/revocation in `AuditLogsView.jsx`.
+  - **UI/UX & Responsiveness:** Google Fonts (`Inter` + `Noto Sans Tamil`) with increased readable text scale (`14px–15px` base, `12px–13px` labels); streamlined `AuthScreen.jsx` (Admin & Team default + footer link for Customer Portal); role/page-scoped `+` FAB; and responsive Audit Logs (no left clipping, normalized `Super Admin` badge, clean action labels, mobile stacked cards).
 
-- **Admin-Provisioned Login Model:** Public self-registration (`POST /api/auth/register`) disabled with `403`, public registration removed from [AuthScreen.jsx](file:///home/spix/FinancePro/frontend/src/components/AuthScreen.jsx), and admin user provisioning (`POST /api/users` + `WorkspaceSettingsView.jsx` Create User form) restricted to Super Admin / Business Owner (`employees:create`).
-
----
-
-## Next Up — Phase 2 (Core Loan & Customer Operations — P0)
-1. **`loan_products` Table & Templates:**
-   - Configurable products for daily, weekly, fortnightly, and monthly instalments; flat vs reducing balance; fees; grace period; and centralized rounding rules.
-2. **Loan Application Pipeline:**
-   - Lifecycle stages: `enquiry → application → verification → approval → agreement → disbursement → active → closure`.
-   - Schedule preview before disbursement, term versioning for amendments/restructuring, and formal no-dues closure.
-3. **Customer 360° Upgrades:**
-   - Guarantors & co-borrowers, collateral/pledged assets, verification checklist, and duplicate detection/merge with audit history.
-4. **Automated Tests:**
-   - Unit tests for `loanMath.js` (daily/weekly/monthly schedules, rounding, settlement quotes) and integration tests for Phase 2 application/approval/closure workflows and tenant/scope boundaries.
+## 4. Next Up (Phase 3 — P0 Payments, Receipts & Reports)
+1. **Payment Allocation Preview & Idempotency:** Pre-submit waterfall breakdown (penalty → interest → principal), `idempotency_key` deduplication, and advance/partial/closure handling.
+2. **Reversal Workflow & Branded PDF Receipts:** Maker-checker or reason-mandated payment reversal (`audit_logs` + ledger adjustment) and downloadable/printable INR receipts with org prefix.
+3. **Agent Cashbook & Handover:** Daily collection reconciliation by agent/branch (`Cash` vs `UPI`/`NEFT`) and manager handover sign-off.
+4. **Reports & Exports:** Portfolio, overdue aging, collection summary, and branch performance reports with CSV/Excel/PDF export gated by `reports:export` and `record_scope`.
