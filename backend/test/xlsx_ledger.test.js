@@ -216,3 +216,4 @@ describe('Excel (.xlsx) Loan Ledger Export', () => {
     assert.equal(workbook.getWorksheet('Summary').getCell('B5').value.result, 2);
   });
 });
+
