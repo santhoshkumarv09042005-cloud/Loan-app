@@ -361,7 +361,11 @@ async function getBrowser() {
         });
       }
 
-      const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+      const isServerless = Boolean(
+        process.env.VERCEL ||
+          process.env.AWS_LAMBDA_FUNCTION_NAME ||
+          process.env.NODE_ENV === 'production'
+      );
       if (!isServerless && fs.existsSync('/usr/bin/chromium')) {
         return chromium.launch({
           executablePath: '/usr/bin/chromium',
