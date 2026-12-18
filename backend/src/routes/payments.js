@@ -464,17 +464,15 @@ router.post('/', authenticateToken, requirePermission('payments', 'create'), asy
         // ignore rollback error
       }
 
-      // Unique violation on (organization_id, idempotency_key) under parallel race
-      if (txErr?.code === '23505' || /unique|duplicate/i.test(txErr?.message || '')) {
-        const raced = await fetchExistingIdempotentResponse(req.auth.organizationId, idempotencyKey);
-        if (raced) {
-          if (raced.fingerprint !== fingerprint) {
-            return res.status(422).json({
-              error: 'Idempotency key already used with a different payment request',
-            });
-          }
-          return res.status(200).json(raced.payload);
+      // Check if a concurrent request with the same idempotency_key already committed
+      const raced = await fetchExistingIdempotentResponse(req.auth.organizationId, idempotencyKey);
+      if (raced) {
+        if (raced.fingerprint !== fingerprint) {
+          return res.status(422).json({
+            error: 'Idempotency key already used with a different payment request',
+          });
         }
+        return res.status(200).json(raced.payload);
       }
 
       if (txErr.status) {
