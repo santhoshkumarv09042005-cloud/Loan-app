@@ -4,6 +4,15 @@ import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
 import { writeAuditLog } from '../utils/audit.js';
 import { toPaise, fromPaise, toIsoDate, calculateOverduePenaltyPaise } from '../utils/loanMath.js';
+import { sendServerError } from '../utils/httpErrors.js';
+import {
+  validateQueryKeys,
+  validateDateQuery,
+  validateDateRange,
+  validatePositiveInt,
+  validateModeQuery,
+  sendValidationError,
+} from '../utils/validation.js';
 
 const router = express.Router();
 
@@ -18,13 +27,30 @@ router.get('/collections', authenticateToken, requirePermission('reports', 'view
       startIndex: 1,
     });
 
+    const keyErrors = validateQueryKeys(req.query, ['from_date', 'to_date', 'agent_id', 'mode']);
+    if (keyErrors) return sendValidationError(res, keyErrors);
+    const fromRes = validateDateQuery(req.query.from_date, 'from_date');
+    const toRes = validateDateQuery(req.query.to_date, 'to_date');
+    const agentRes = validatePositiveInt(req.query.agent_id, 'agent_id');
+    const modeRes = validateModeQuery(req.query.mode);
+    const filterErrors = {};
+    if (fromRes.error) filterErrors.from_date = fromRes.error;
+    if (toRes.error) filterErrors.to_date = toRes.error;
+    if (agentRes.error) filterErrors.agent_id = agentRes.error;
+    if (modeRes.error) filterErrors.mode = modeRes.error;
+    if (!Object.keys(filterErrors).length) {
+      const rangeErr = validateDateRange(fromRes.value, toRes.value);
+      if (rangeErr) filterErrors[rangeErr.field] = rangeErr.error;
+    }
+    if (Object.keys(filterErrors).length) return sendValidationError(res, filterErrors);
+
     const params = [...loanScope.params];
     let extraWhere = '';
 
-    const fromDate = toIsoDate(req.query.from_date, null);
-    const toDate = toIsoDate(req.query.to_date, null);
-    const agentId = req.query.agent_id ? Number(req.query.agent_id) : null;
-    const mode = req.query.mode ? String(req.query.mode).trim().toLowerCase() : null;
+    const fromDate = fromRes.value;
+    const toDate = toRes.value;
+    const agentId = agentRes.value;
+    const mode = modeRes.value;
 
     if (fromDate) {
       params.push(fromDate);
@@ -106,7 +132,7 @@ router.get('/collections', authenticateToken, requirePermission('reports', 'view
       rows,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendServerError(res, err, 'GET /api/reports/collections');
   }
 });
 
@@ -121,9 +147,18 @@ router.get('/overdue', authenticateToken, requirePermission('reports', 'view'), 
       startIndex: 1,
     });
 
-    const asOfDateStr = toIsoDate(req.query.as_of_date, toIsoDate(new Date()));
+    const keyErrors = validateQueryKeys(req.query, ['as_of_date', 'agent_id']);
+    if (keyErrors) return sendValidationError(res, keyErrors);
+    const asOfRes = validateDateQuery(req.query.as_of_date, 'as_of_date');
+    const agentRes = validatePositiveInt(req.query.agent_id, 'agent_id');
+    const filterErrors = {};
+    if (asOfRes.error) filterErrors.as_of_date = asOfRes.error;
+    if (agentRes.error) filterErrors.agent_id = agentRes.error;
+    if (Object.keys(filterErrors).length) return sendValidationError(res, filterErrors);
+
+    const asOfDateStr = asOfRes.value || toIsoDate(new Date());
     const asOfMs = Date.parse(`${asOfDateStr}T00:00:00Z`);
-    const agentId = req.query.agent_id ? Number(req.query.agent_id) : null;
+    const agentId = agentRes.value;
 
     const params = [...loanScope.params];
     let agentClause = '';
@@ -225,12 +260,14 @@ router.get('/overdue', authenticateToken, requirePermission('reports', 'view'), 
       rows: overdueRows,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return sendServerError(res, err, 'GET /api/reports/overdue');
   }
 });
 
 router.get('/portfolio', authenticateToken, requirePermission('reports', 'view'), async (req, res) => {
   try {
+    const keyErrors = validateQueryKeys(req.query, []);
+    if (keyErrors) return sendValidationError(res, keyErrors);
     const loanScope = buildScopeFilter({
       auth: req.auth,
       alias: 'l',
@@ -351,12 +388,14 @@ router.get('/portfolio', authenticateToken, requirePermission('reports', 'view')
       overdue_accounts: overdueDetails.rows,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err, 'GET /api/reports/portfolio');
   }
 });
 
 router.get('/export-csv', authenticateToken, requirePermission('reports', 'export'), async (req, res) => {
   try {
+    const keyErrors = validateQueryKeys(req.query, []);
+    if (keyErrors) return sendValidationError(res, keyErrors);
     const loanScope = buildScopeFilter({
       auth: req.auth,
       alias: 'l',
@@ -433,7 +472,7 @@ router.get('/export-csv', authenticateToken, requirePermission('reports', 'expor
     res.setHeader('Content-Disposition', 'attachment; filename="financepro-loan-ledger.csv"');
     res.send('\uFEFF' + csvLines.join('\n'));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendServerError(res, err, 'GET /api/reports/export-csv');
   }
 });
 
