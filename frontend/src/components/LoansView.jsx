@@ -166,7 +166,6 @@ export default function LoansView({
               loadLoans(search);
             }}
             className="row row-gap-2 grow"
-            style={{ minWidth: 220, maxWidth: 420 }}
           >
             <div className="search-input-wrap grow">
               <Search size={15} />
@@ -572,7 +571,7 @@ export default function LoansView({
       {/* Edit Loan / Notes Modal */}
       {editLoanModal && (
         <div className="modal-backdrop" onClick={() => setEditLoanModal(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+          <div className="modal modal-md" onClick={(e) => e.stopPropagation()}>
             {(() => {
               const isLocked = ['approved', 'agreement', 'disbursed', 'active', 'closed'].includes(
                 editLoanModal.pipeline_stage || editLoanModal.status

@@ -1382,6 +1382,7 @@ select.select, select.form-input {
 }
 .modal-lg { max-width: 860px; }
 .modal-sm { max-width: 440px; }
+.modal-md { max-width: 480px; }
 
 .modal-header {
   display: flex;
@@ -2297,5 +2298,80 @@ html, body {
     align-items: center;
     gap: 6px;
     margin-bottom: var(--space-3);
+  }
+}
+
+/* Phase 3 — responsive hardening */
+@media (max-width: 768px) {
+  .dropdown-menu {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 80px);
+    overflow-y: auto;
+  }
+  .audit-mobile-list.mobile-only {
+    display: flex !important;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .audit-mobile-card .chip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  .split-detail-mobile-fullscreen .table th,
+  .split-detail-mobile-fullscreen .table td {
+    padding: 8px var(--space-2);
+    font-size: var(--fs-xs);
+  }
+  .chart-scroll {
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .chart-scroll .chart-area {
+    min-width: 560px;
+  }
+}
+
+@media (max-width: 480px) {
+  .segmented {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .segmented-btn {
+    flex: 0 0 auto;
+    padding-inline: var(--space-2);
+    font-size: var(--fs-xs);
+  }
+  .lang-btn,
+  .theme-seg-btn,
+  .icon-btn,
+  .page-btn,
+  .topbar-control {
+    min-height: 44px;
+    min-width: 36px;
+  }
+  .topbar-title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow: hidden;
+  }
+  .table th,
+  .table td {
+    padding: 8px var(--space-2);
+  }
+  .table-toolbar form {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+  .modal-md {
+    max-width: 95vw;
+  }
+  .workspace {
+    padding-bottom: 88px;
   }
 }

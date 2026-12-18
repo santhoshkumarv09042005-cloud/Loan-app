@@ -67,7 +67,7 @@ export default function ReportsView({ lang, refreshKey }) {
       if (mode && mode !== 'all') qs.set('mode', mode);
       apiFetch(`/reports/collections?${qs.toString()}`)
         .then(setCollectionsData)
-        .catch((err) => setError(err.message || 'Failed to load collections report'))
+        .catch((err) => setError(err.message || rt.errors.collectionsLoadFailed))
         .finally(() => setLoading(false));
     } else if (tab === 'overdue') {
       const qs = new URLSearchParams();
@@ -75,12 +75,12 @@ export default function ReportsView({ lang, refreshKey }) {
       if (agentId) qs.set('agent_id', agentId);
       apiFetch(`/reports/overdue?${qs.toString()}`)
         .then(setOverdueData)
-        .catch((err) => setError(err.message || 'Failed to load overdue report'))
+        .catch((err) => setError(err.message || rt.errors.overdueLoadFailed))
         .finally(() => setLoading(false));
     } else {
       apiFetch('/reports/portfolio')
         .then(setPortfolioData)
-        .catch((err) => setError(err.message || 'Failed to load portfolio report'))
+        .catch((err) => setError(err.message || rt.errors.portfolioLoadFailed))
         .finally(() => setLoading(false));
     }
   }, [tab, fromDate, toDate, asOfDate, agentId, mode]);
@@ -90,15 +90,15 @@ export default function ReportsView({ lang, refreshKey }) {
   }, [loadTab, refreshKey]);
 
   const canExport = can('reports', 'export');
-  const orgName = workspace?.organization?.name || 'FinancePro';
+  const orgName = workspace?.organization?.name || t.common.defaultOrgName;
 
   async function handleExportCsv() {
     setExporting(true);
     try {
       if (tab === 'collections' && collectionsData) {
         downloadCsvWithBom(
-          'financepro-collections-report.csv',
-          ['Receipt #', 'Date', 'Loan #', 'Borrower', 'Tamil Name', 'Mode', 'Status', 'Agent', 'Amount'],
+          rt.files.collectionsCsv,
+          rt.csv.collectionsHeaders,
           collectionsData.rows.map((r) => [
             r.receipt_number,
             String(r.payment_date).slice(0, 10),
@@ -113,8 +113,8 @@ export default function ReportsView({ lang, refreshKey }) {
         );
       } else if (tab === 'overdue' && overdueData) {
         downloadCsvWithBom(
-          'financepro-overdue-report.csv',
-          ['Loan #', 'Borrower', 'Tamil Name', 'Phone', 'Agent', 'Overdue Installments', 'Earliest Due', 'DPD', 'Overdue Amount'],
+          rt.files.overdueCsv,
+          rt.csv.overdueHeaders,
           overdueData.rows.map((r) => [
             r.loan_number,
             r.customer_name,
@@ -133,12 +133,12 @@ export default function ReportsView({ lang, refreshKey }) {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'financepro-loan-ledger.csv';
+        a.download = rt.files.ledgerCsv;
         a.click();
         URL.revokeObjectURL(url);
       }
     } catch (err) {
-      setError(err.message || 'PDF export failed');
+      setError(err.message || rt.errors.csvExportFailed);
     } finally {
       setExporting(false);
     }
@@ -156,7 +156,7 @@ export default function ReportsView({ lang, refreshKey }) {
       };
       const res = await fetch('/api/reports/export-xlsx', { headers });
       if (!res.ok) {
-        let msg = 'Failed to export Excel';
+        let msg = rt.errors.excelExportFailed;
         try {
           const d = await res.json();
           if (d?.error) msg = d.error;
@@ -167,7 +167,7 @@ export default function ReportsView({ lang, refreshKey }) {
       }
       const cd = res.headers.get('content-disposition') || '';
       const match = /filename="([^"]+)"/.exec(cd);
-      const filename = match?.[1] || `financepro-loan-ledger-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      const filename = match?.[1] || rt.files.ledgerXlsx.replace('.xlsx', `-${new Date().toISOString().slice(0, 10)}.xlsx`);
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -176,7 +176,7 @@ export default function ReportsView({ lang, refreshKey }) {
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setError(err.message || 'Excel export failed');
+      setError(err.message || rt.errors.excelExportFailed);
     } finally {
       setExporting(false);
     }
@@ -199,7 +199,7 @@ export default function ReportsView({ lang, refreshKey }) {
         };
         const res = await fetch(`/api/reports/collections.pdf?${qs.toString()}`, { headers });
         if (!res.ok) {
-          let msg = 'Failed to export Collections PDF';
+          let msg = rt.errors.collectionsPdfFailed;
           try {
             const d = await res.json();
             if (d?.error) msg = d.error;
@@ -210,7 +210,7 @@ export default function ReportsView({ lang, refreshKey }) {
         }
         const cd = res.headers.get('content-disposition') || '';
         const match = /filename="([^"]+)"/.exec(cd);
-        const filename = match?.[1] || 'financepro-collections-report.pdf';
+        const filename = match?.[1] || rt.files.collectionsPdf;
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -222,47 +222,47 @@ export default function ReportsView({ lang, refreshKey }) {
         const s = overdueData.summary;
         await generateReportPDF({
           organizationName: orgName,
-          reportTitle: 'Overdue Aging Report',
-          dateRangeLabel: `As of ${overdueData.as_of_date}`,
+          reportTitle: rt.pdf.overdueTitle,
+          dateRangeLabel: rt.pdf.asOf.replace('{date}', overdueData.as_of_date),
           summaryItems: [
-            { label: 'Overdue Loans', value: String(s.overdue_loans_count) },
-            { label: 'Total Overdue', value: formatINR(s.total_overdue_amount) },
+            { label: rt.overdueLoans, value: String(s.overdue_loans_count) },
+            { label: rt.pdf.totalOverdueShort, value: formatINR(s.total_overdue_amount) },
           ],
           columns: [
-            { key: 'loan', label: 'Loan #', weight: 1.0 },
-            { key: 'borrower', label: 'Borrower', weight: 1.4 },
-            { key: 'phone', label: 'Phone', weight: 0.9 },
-            { key: 'agent', label: 'Agent', weight: 1.0 },
-            { key: 'dpd', label: 'DPD', weight: 0.5, align: 'right' },
-            { key: 'amount', label: 'Overdue', weight: 0.9, align: 'right' },
+            { key: 'loan', label: t.common.loanNoCol, weight: 1.0 },
+            { key: 'borrower', label: t.payments.borrowerCol, weight: 1.4 },
+            { key: 'phone', label: t.common.phoneCol, weight: 0.9 },
+            { key: 'agent', label: t.cashbook.agent, weight: 1.0 },
+            { key: 'dpd', label: rt.dpd, weight: 0.5, align: 'right' },
+            { key: 'amount', label: rt.pdf.overdueAmountCol, weight: 0.9, align: 'right' },
           ],
           rows: overdueData.rows.map((r) => ({
             loan: r.loan_number,
             borrower: r.customer_name,
             phone: r.phone,
             agent: r.agent_name,
-            dpd: `${r.days_past_due}d`,
+            dpd: `${r.days_past_due} ${rt.days}`,
             amount: formatINR(r.overdue_amount),
           })),
-          filename: 'financepro-overdue-report.pdf',
+          filename: rt.files.overduePdf,
         });
       } else if (tab === 'portfolio' && portfolioData) {
         const s = portfolioData.summary || {};
         await generateReportPDF({
           organizationName: orgName,
-          reportTitle: 'Portfolio Summary Report',
-          dateRangeLabel: `As of ${new Date().toISOString().slice(0, 10)}`,
+          reportTitle: rt.pdf.portfolioTitle,
+          dateRangeLabel: rt.pdf.asOf.replace('{date}', new Date().toISOString().slice(0, 10)),
           summaryItems: [
-            { label: 'Total Disbursed', value: formatINR(s.total_disbursed) },
-            { label: 'Total Collected', value: formatINR(s.total_collected) },
-            { label: 'Out. Principal', value: formatINR(s.total_outstanding_principal) },
-            { label: 'Efficiency', value: `${s.collection_efficiency_pct || 0}%` },
+            { label: rt.totalDisbursed, value: formatINR(s.total_disbursed) },
+            { label: rt.totalCollected, value: formatINR(s.total_collected) },
+            { label: rt.outstandingPrincipal, value: formatINR(s.total_outstanding_principal) },
+            { label: rt.collectionEfficiency, value: `${s.collection_efficiency_pct || 0}%` },
           ],
           columns: [
-            { key: 'status', label: 'Loan Status', weight: 1.2 },
-            { key: 'count', label: 'Loans', weight: 0.7, align: 'right' },
-            { key: 'pOut', label: 'Principal Out.', weight: 1.1, align: 'right' },
-            { key: 'iOut', label: 'Interest Out.', weight: 1.1, align: 'right' },
+            { key: 'status', label: rt.pdf.loanStatusCol, weight: 1.2 },
+            { key: 'count', label: rt.pdf.loansCol, weight: 0.7, align: 'right' },
+            { key: 'pOut', label: rt.outstandingPrincipal, weight: 1.1, align: 'right' },
+            { key: 'iOut', label: rt.outstandingInterest, weight: 1.1, align: 'right' },
           ],
           rows: (portfolioData.by_status || []).map((st) => ({
             status: st.status,
@@ -270,49 +270,11 @@ export default function ReportsView({ lang, refreshKey }) {
             pOut: formatINR(st.principal_outstanding),
             iOut: formatINR(st.interest_outstanding),
           })),
-          filename: 'financepro-portfolio-report.pdf',
+          filename: rt.files.portfolioPdf,
         });
       }
     } catch (err) {
-      setError(err.message || 'PDF export failed');
-    } finally {
-      setExporting(false);
-    }
-  }
-
-  async function handleExportXlsx() {
-    setExporting(true);
-    setError(null);
-    try {
-      const token = getToken();
-      const managedOrg = getActiveManagedOrg();
-      const headers = {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(managedOrg?.id ? { 'X-Organization-Id': String(managedOrg.id) } : {}),
-      };
-      const res = await fetch('/api/reports/export-xlsx', { headers });
-      if (!res.ok) {
-        let msg = 'Failed to export Excel';
-        try {
-          const d = await res.json();
-          if (d?.error) msg = d.error;
-        } catch {
-          // ignore
-        }
-        throw new Error(msg);
-      }
-      const cd = res.headers.get('content-disposition') || '';
-      const match = /filename="([^"]+)"/.exec(cd);
-      const filename = match?.[1] || `financepro-loan-ledger-${new Date().toISOString().slice(0, 10)}.xlsx`;
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || 'Excel export failed');
+      setError(err.message || rt.errors.pdfExportFailed);
     } finally {
       setExporting(false);
     }
@@ -425,9 +387,9 @@ export default function ReportsView({ lang, refreshKey }) {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Receipt #</th>
+                    <th>{t.common.receiptNoCol}</th>
                     <th>{t.payments.dateCol}</th>
-                    <th>Loan #</th>
+                    <th>{t.common.loanNoCol}</th>
                     <th>{t.payments.borrowerCol}</th>
                     <th>{t.payments.modeLabel}</th>
                     <th>{t.payments.statusCol}</th>
@@ -454,7 +416,7 @@ export default function ReportsView({ lang, refreshKey }) {
                             {t.status[r.status] || r.status}
                           </span>
                         </td>
-                        <td>{r.agent_name || '—'}</td>
+                        <td>{r.agent_name || t.common.emptyCell}</td>
                         <td className="num-right cell-strong">
                           <Money amount={r.amount} tone={r.status === 'reversed' ? 'muted' : 'received'} decimals />
                         </td>
@@ -466,6 +428,7 @@ export default function ReportsView({ lang, refreshKey }) {
             </div>
 
             <div className="mobile-only" style={{ padding: 12 }}>
+              {collectionsData.rows.length === 0 && <EmptyState icon={Inbox} title={t.payments.noPayments} />}
               {collectionsData.rows.map((r) => (
                 <div key={r.id} className="audit-mobile-card" style={{ marginBottom: 10 }}>
                   <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
@@ -494,9 +457,9 @@ export default function ReportsView({ lang, refreshKey }) {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Loan #</th>
+                    <th>{t.common.loanNoCol}</th>
                     <th>{t.payments.borrowerCol}</th>
-                    <th>Phone</th>
+                    <th>{t.common.phoneCol}</th>
                     <th>{t.cashbook.agent}</th>
                     <th className="num-right">{rt.dpd}</th>
                     <th className="num-right">{rt.totalOverdue}</th>
@@ -504,7 +467,7 @@ export default function ReportsView({ lang, refreshKey }) {
                 </thead>
                 <tbody>
                   {overdueData.rows.length === 0 ? (
-                    <tr><td colSpan={6}><EmptyState icon={Inbox} title="No overdue accounts" /></td></tr>
+                    <tr><td colSpan={6}><EmptyState icon={Inbox} title={rt.noOverdue} /></td></tr>
                   ) : (
                     overdueData.rows.map((r) => (
                       <tr key={r.loan_id}>
@@ -527,6 +490,7 @@ export default function ReportsView({ lang, refreshKey }) {
             </div>
 
             <div className="mobile-only" style={{ padding: 12 }}>
+              {overdueData.rows.length === 0 && <EmptyState icon={Inbox} title={rt.noOverdue} />}
               {overdueData.rows.map((r) => (
                 <div key={r.loan_id} className="audit-mobile-card" style={{ marginBottom: 10 }}>
                   <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
@@ -583,25 +547,25 @@ export default function ReportsView({ lang, refreshKey }) {
 
           <div className="col-6 card">
             <div className="card-header">
-              <div className="card-title">{lang === 'ta' ? 'நிலை வாரியான கடன் பிரிவு' : 'Portfolio by Status'}</div>
+              <div className="card-title">{rt.portfolioByStatus}</div>
             </div>
             <DonutChart
-              segments={portfolioData.by_status.map((s) => ({
+              data={portfolioData.by_status.map((s) => ({
                 label: t.status[s.status] || s.status,
                 value: s.count,
                 color: STATUS_COLORS[s.status] || 'var(--text-muted)',
               }))}
               centerValue={portfolioData.by_status.reduce((s, r) => s + r.count, 0)}
-              centerLabel={lang === 'ta' ? 'கடன்கள்' : 'Loans'}
+              centerLabel={rt.pdf.loansCol}
             />
           </div>
 
           <div className="col-6 card">
             <div className="card-header">
-              <div className="card-title">{lang === 'ta' ? 'வசூல் முறை வாரியாக' : 'Collections by Mode'}</div>
+              <div className="card-title">{rt.collectionsByMode}</div>
             </div>
             <BarChart
-              items={portfolioData.by_payment_mode.map((m, i) => ({
+              data={portfolioData.by_payment_mode.map((m, i) => ({
                 label: m.payment_mode,
                 value: m.total_amount,
                 color: MODE_COLORS[i % MODE_COLORS.length],

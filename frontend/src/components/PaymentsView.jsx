@@ -93,12 +93,12 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
   async function handleDownloadPdf(p) {
     await generatePaymentReceiptPDF({
       payment: p,
-      organizationName: p.organization_name || workspace?.organization?.name || 'FinancePro',
+      organizationName: p.organization_name || workspace?.organization?.name || t.common.defaultOrgName,
       loanNumber: p.loan_number,
       customerName: p.customer_name,
       customerTamilName: p.customer_tamil_name,
       customerPhone: p.phone,
-      collectorName: p.collector_name || 'Staff',
+      collectorName: p.collector_name || t.common.defaultCollector,
       remainingBalance: computeRemainingBalance(p),
     });
   }
@@ -130,7 +130,7 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
         setLocalRefresh((k) => k + 1);
       }
     } catch (err) {
-      setReverseError(err.message || 'Failed to reverse payment');
+      setReverseError(err.message || pt.errors.reverseFailed);
     } finally {
       setReversing(false);
     }
@@ -192,8 +192,8 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
           <table className="table">
             <thead>
               <tr>
-                <th>Receipt #</th>
-                <th>Loan #</th>
+                <th>{t.common.receiptNoCol}</th>
+                <th>{t.common.loanNoCol}</th>
                 <th>{pt.borrowerCol}</th>
                 <th>{pt.dateCol}</th>
                 <th>{pt.modeCol}</th>
@@ -353,7 +353,7 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
                       onClick={() => handleDownloadPdf(p)}
                     >
                       <Download size={14} />
-                      PDF
+                      {pt.pdfShort}
                     </button>
                     {!isReversed && canReverse && (
                       <button

@@ -92,7 +92,7 @@ export default function DashboardView({
         <div className="col-12 page-header">
           <div className="stack stack-gap-2">
             <Skeleton width={220} height={26} />
-            <Skeleton width={360} height={14} />
+            <Skeleton width="min(360px, 100%)" height={14} />
           </div>
           <Skeleton width={150} height={36} radius={8} />
         </div>
@@ -466,7 +466,7 @@ export default function DashboardView({
 
       {/* Actionable dues queue */}
       <div className="col-8 card card-flush">
-        <div className="card-header" style={{ margin: 0, padding: 'var(--space-5) var(--space-5) var(--space-3)' }}>
+        <div className="card-header" style={{ margin: 0, padding: 'var(--space-4) var(--space-4) var(--space-3)' }}>
           <div>
             <h3 className="card-title">
               {lang === 'ta' ? 'நிலுவை & வரவிருக்கும் தவணைகள்' : 'Actionable Dues & Overdue Queue'}

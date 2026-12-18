@@ -124,6 +124,21 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  // Lock background scroll and close the drawer on Escape (mobile navigation).
+  useEffect(() => {
+    if (!sidebarOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    function onKeyDown(e) {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sidebarOpen]);
+
   const [dashboardData, setDashboardData] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);

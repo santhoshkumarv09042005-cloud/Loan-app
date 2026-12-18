@@ -50,7 +50,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
           setHoAgentId(String(workspace.user.id));
         }
       })
-      .catch((err) => setError(err.message || 'Failed to load cashbook'))
+      .catch((err) => setError(err.message || ct.errors.loadFailed))
       .finally(() => setLoading(false));
   }, [agentId, fromDate, toDate, workspace?.user?.id]);
 
@@ -63,7 +63,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
     setHoError('');
     const numAmt = Number(hoAmount);
     if (!Number.isFinite(numAmt) || numAmt <= 0) {
-      setHoError('Enter a valid positive amount');
+      setHoError(ct.errors.invalidAmount);
       return;
     }
     setSubmitting(true);
@@ -82,7 +82,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
       loadCashbook();
       onDataChanged?.();
     } catch (err) {
-      setHoError(err.message || 'Failed to submit handover');
+      setHoError(err.message || ct.errors.submitFailed);
     } finally {
       setSubmitting(false);
     }
@@ -99,7 +99,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
       loadCashbook();
       onDataChanged?.();
     } catch (err) {
-      setError(err.message || 'Failed to update handover');
+      setError(err.message || ct.errors.updateFailed);
     } finally {
       setVerifyingId(null);
     }
@@ -246,7 +246,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
                   <tr key={h.id}>
                     <td className="cell-strong">{h.agent_name}</td>
                     <td className="tabular">{String(h.handover_date).slice(0, 10)}</td>
-                    <td className="cell-sub">{h.reference_note || '—'}</td>
+                    <td className="cell-sub">{h.reference_note || t.common.emptyCell}</td>
                     <td>
                       <span
                         className={`badge ${
@@ -260,7 +260,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
                         {ct[h.status] || h.status}
                       </span>
                     </td>
-                    <td className="cell-sub">{h.received_by_name || '—'}</td>
+                    <td className="cell-sub">{h.received_by_name || t.common.emptyCell}</td>
                     <td className="num-right cell-strong">
                       <Money amount={h.amount} tone={h.status === 'verified' ? 'outstanding' : 'muted'} decimals />
                     </td>
@@ -299,7 +299,17 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
 
         {/* Mobile Handover Cards */}
         <div className="mobile-only" style={{ padding: 12 }}>
-          {handovers.length === 0 ? (
+          {loading ? (
+            Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="audit-mobile-card" style={{ marginBottom: 10 }}>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                  <Skeleton width="45%" height={14} />
+                  <Skeleton width={56} height={18} radius={8} />
+                </div>
+                <Skeleton width="70%" height={12} />
+              </div>
+            ))
+          ) : handovers.length === 0 ? (
             <EmptyState icon={Inbox} title={ct.noHandovers} />
           ) : (
             handovers.map((h) => (
@@ -360,8 +370,8 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
           <table className="table">
             <thead>
               <tr>
-                <th>Receipt #</th>
-                <th>Loan #</th>
+                <th>{t.common.receiptNoCol}</th>
+                <th>{t.common.loanNoCol}</th>
                 <th>{t.payments.borrowerCol}</th>
                 <th>{ct.agent}</th>
                 <th>{t.payments.dateCol}</th>
@@ -384,7 +394,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
                       <div className="cell-strong">{p.customer_name}</div>
                       {p.customer_tamil_name && <div className="cell-sub tamil-text">{p.customer_tamil_name}</div>}
                     </td>
-                    <td>{p.agent_name || '—'}</td>
+                    <td>{p.agent_name || t.common.emptyCell}</td>
                     <td className="tabular">{String(p.payment_date).slice(0, 10)}</td>
                     <td className="num-right cell-strong">
                       <Money amount={p.amount} tone="received" decimals />
@@ -426,6 +436,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
                 className="btn btn-secondary btn-sm btn-icon"
                 onClick={() => setShowModal(false)}
                 disabled={submitting}
+                aria-label={t.payments.cancel}
               >
                 <X size={16} />
               </button>
@@ -442,7 +453,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
                   >
                     {agents.map((a) => (
                       <option key={a.agent_id} value={a.agent_id}>
-                        {a.agent_name} (In Hand: ₹{Number(a.cash_in_hand || 0).toLocaleString('en-IN')})
+                        {a.agent_name} ({ct.inHandHint}{Number(a.cash_in_hand || 0).toLocaleString('en-IN')})
                       </option>
                     ))}
                   </select>

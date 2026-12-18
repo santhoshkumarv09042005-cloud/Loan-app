@@ -99,7 +99,7 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
         if (err.name === 'AbortError') return;
         if (seq === previewReqSeq.current) {
           setPreview(null);
-          setPreviewError(err.message || 'Unable to preview allocation');
+          setPreviewError(err.message || pt.errors.previewFailed);
         }
       } finally {
         if (seq === previewReqSeq.current) {
@@ -160,7 +160,7 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
       onRecorded();
     } catch (err) {
       // Keep the same idempotencyKey so retries on network/timeout errors are safe
-      setSubmitError(err.message || 'Failed to record payment');
+      setSubmitError(err.message || pt.errors.recordFailed);
     } finally {
       setSubmitting(false);
     }
@@ -174,12 +174,12 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
     try {
       await generatePaymentReceiptPDF({
         payment: receipt.payment,
-        organizationName: workspace?.organization?.name || 'FinancePro',
+        organizationName: workspace?.organization?.name || t.common.defaultOrgName,
         loanNumber: selectedLoan?.loan_number || `#${receipt.payment.loan_id}`,
         customerName: selectedLoan?.customer_name || '',
         customerTamilName: selectedLoan?.customer_tamil_name || '',
         customerPhone: selectedLoan?.phone || '',
-        collectorName: workspace?.user?.name || 'Staff',
+        collectorName: workspace?.user?.name || t.common.defaultCollector,
         remainingBalance: receipt.new_balance ?? 0,
       });
     } finally {
@@ -221,7 +221,7 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
               >
                 {loans.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.loan_number} — {l.customer_name} (Out: ₹{Number(l.total_outstanding || 0).toLocaleString('en-IN')})
+                    {l.loan_number} — {l.customer_name} ({pt.outstandingHint}{Number(l.total_outstanding || 0).toLocaleString('en-IN')})
                   </option>
                 ))}
               </select>
@@ -249,10 +249,10 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
                   value={mode}
                   onChange={(e) => handleModeChange(e.target.value)}
                 >
-                  <option value="UPI">UPI</option>
-                  <option value="Cash">{lang === 'ta' ? 'பணம்' : 'Cash'}</option>
-                  <option value="NEFT">NEFT / IMPS</option>
-                  <option value="Cheque">{lang === 'ta' ? 'காசோலை' : 'Cheque'}</option>
+                  <option value="UPI">{pt.modes.upi}</option>
+                  <option value="Cash">{pt.modes.cash}</option>
+                  <option value="NEFT">{pt.modes.neft}</option>
+                  <option value="Cheque">{pt.modes.cheque}</option>
                 </select>
               </div>
               <div className="col-6 form-group">
@@ -272,7 +272,7 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
                   className="input"
                   value={refNo}
                   onChange={(e) => setRefNo(e.target.value)}
-                  placeholder="e.g., UPI/6301198223"
+                  placeholder={pt.refPlaceholder}
                 />
               </div>
               <div className="col-12 form-group">
@@ -282,7 +282,7 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
                   className="input"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder={lang === 'ta' ? 'விரும்பினால் குறிப்பு' : 'Optional collection note'}
+                  placeholder={pt.notesPlaceholder}
                 />
               </div>
             </div>
@@ -385,7 +385,7 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
 
             <div className="form-group">
               <label className="form-label">
-                {lang === 'ta' ? 'பகிரக்கூடிய இருமொழி ரசீது (English + தமிழ்)' : 'Shareable Bilingual Receipt (English + தமிழ்)'}
+                {pt.bilingualReceiptLabel}
               </label>
               <textarea className="textarea tamil-text" readOnly rows={4} value={receipt.bilingual_receipt} />
             </div>

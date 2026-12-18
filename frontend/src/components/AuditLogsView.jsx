@@ -66,7 +66,7 @@ function formatDiffVal(v) {
   if (typeof v === 'boolean') return v ? 'true' : 'false';
   if (typeof v === 'object') return JSON.stringify(v);
   const str = String(v);
-  return str.length > 36 ? str.slice(0, 33) + '…' : str;
+  return str.length > 18 ? str.slice(0, 16) + '…' : str;
 }
 
 export default function AuditLogsView({ lang = 'en' }) {
@@ -347,7 +347,7 @@ export default function AuditLogsView({ lang = 'en' }) {
             </div>
 
             {/* Mobile Card View */}
-            <div className="mobile-only audit-mobile-list">
+            <div className="audit-mobile-list mobile-only">
               {paged.map((log) => {
                 const meta = getActionMeta(log.action, lang);
                 const changeEntries = log.changes && typeof log.changes === 'object' ? Object.entries(log.changes) : [];

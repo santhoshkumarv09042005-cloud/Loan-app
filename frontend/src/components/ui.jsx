@@ -305,7 +305,7 @@ export function LineChart({
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => min + range * t);
 
   return (
-    <div>
+    <div className="chart-scroll">
       <svg viewBox={`0 0 ${width} ${height}`} className="chart-area" preserveAspectRatio="none" role="img">
         <defs>
           <linearGradient id="chart-gradient" x1="0" y1="0" x2="0" y2="1">
@@ -388,32 +388,34 @@ export function BarChart({
   const gap = (innerW / data.length) * 0.45;
 
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="chart-area" preserveAspectRatio="none" role="img">
-      {ticks.map((t, i) => {
-        const y = padT + innerH - (t / max) * innerH;
-        return (
-          <g key={i}>
-            <line className="chart-grid-line" x1={padL} y1={y} x2={width - padR} y2={y} />
-            <text className="chart-axis-label" x={padL - 8} y={y + 3} textAnchor="end">
-              {formatValue(Math.round(t))}
-            </text>
-          </g>
-        );
-      })}
-      {data.map((d, i) => {
-        const h = (d.value / max) * innerH;
-        const x = padL + i * (barW + gap) + gap / 2;
-        const y = padT + innerH - h;
-        return (
-          <g key={i}>
-            <rect x={x} y={y} width={barW} height={h} rx="3" fill={d.color || color} />
-            <text className="chart-axis-label" x={x + barW / 2} y={height - 10} textAnchor="middle">
-              {d.label}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
+    <div className="chart-scroll">
+      <svg viewBox={`0 0 ${width} ${height}`} className="chart-area" preserveAspectRatio="none" role="img">
+        {ticks.map((t, i) => {
+          const y = padT + innerH - (t / max) * innerH;
+          return (
+            <g key={i}>
+              <line className="chart-grid-line" x1={padL} y1={y} x2={width - padR} y2={y} />
+              <text className="chart-axis-label" x={padL - 8} y={y + 3} textAnchor="end">
+                {formatValue(Math.round(t))}
+              </text>
+            </g>
+          );
+        })}
+        {data.map((d, i) => {
+          const h = (d.value / max) * innerH;
+          const x = padL + i * (barW + gap) + gap / 2;
+          const y = padT + innerH - h;
+          return (
+            <g key={i}>
+              <rect x={x} y={y} width={barW} height={h} rx="3" fill={d.color || color} />
+              <text className="chart-axis-label" x={x + barW / 2} y={height - 10} textAnchor="middle">
+                {d.label}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
   );
 }
 
