@@ -843,6 +843,7 @@ export default function App() {
                 lang={lang}
                 refreshKey={refreshKey}
                 onOpenRecordPayment={() => handleOpenRecordPayment(null)}
+                onDataChanged={triggerRefresh}
               />
             </RequirePermission>
           )}

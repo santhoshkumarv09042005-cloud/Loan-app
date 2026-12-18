@@ -15,7 +15,7 @@ function computeRemainingBalance(p) {
   return +(pOut + iOut).toFixed(2);
 }
 
-export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment }) {
+export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, onDataChanged }) {
   const { workspace, activeManagedOrg, isReadOnlyMode, can } = useWorkspace();
   const t = translations[lang] || translations.en;
   const pt = t.payments;
@@ -124,7 +124,11 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment }) 
         body: JSON.stringify({ reason: trimmed }),
       });
       setReverseTarget(null);
-      setLocalRefresh((k) => k + 1);
+      if (onDataChanged) {
+        onDataChanged();
+      } else {
+        setLocalRefresh((k) => k + 1);
+      }
     } catch (err) {
       setReverseError(err.message || 'Failed to reverse payment');
     } finally {
