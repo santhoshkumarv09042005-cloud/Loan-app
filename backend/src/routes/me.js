@@ -11,6 +11,7 @@ const NAVIGATION_CATALOG = [
   { id: 'customers', label: 'Customers', path: '/customers', module: 'customers', permission: 'customers:view', defaultModes: ['solo', 'small', 'medium', 'enterprise'] },
   { id: 'loans', label: 'Loans', path: '/loans', module: 'loans', permission: 'loans:view', defaultModes: ['solo', 'small', 'medium', 'enterprise'] },
   { id: 'payments', label: 'Payments & Receipts', path: '/payments', module: 'payments', permission: 'payments:view', defaultModes: ['solo', 'small', 'medium', 'enterprise'] },
+  { id: 'cashbook', label: 'Agent Cashbook', path: '/cashbook', module: 'payments', permission: 'payments:view', defaultModes: ['solo', 'small', 'medium', 'enterprise'] },
   { id: 'calculator', label: 'EMI Calculator', path: '/calculator', module: 'calculator', permission: 'loans:view', defaultModes: ['solo', 'small', 'medium', 'enterprise'] },
   { id: 'communications', label: 'Communications', path: '/communications', module: 'communications', permission: 'communications:view', defaultModes: ['solo', 'small', 'medium', 'enterprise'] },
   { id: 'reports', label: 'Reports & Analytics', path: '/reports', module: 'reports', permission: 'reports:view', defaultModes: ['solo', 'small', 'medium', 'enterprise'] },

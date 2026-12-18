@@ -3,8 +3,231 @@ import { query } from '../db/index.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
 import { writeAuditLog } from '../utils/audit.js';
+import { toPaise, fromPaise, toIsoDate, calculateOverduePenaltyPaise } from '../utils/loanMath.js';
 
 const router = express.Router();
+
+router.get('/collections', authenticateToken, requirePermission('reports', 'view'), async (req, res) => {
+  try {
+    const loanScope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 1,
+    });
+
+    const params = [...loanScope.params];
+    let extraWhere = '';
+
+    const fromDate = toIsoDate(req.query.from_date, null);
+    const toDate = toIsoDate(req.query.to_date, null);
+    const agentId = req.query.agent_id ? Number(req.query.agent_id) : null;
+    const mode = req.query.mode ? String(req.query.mode).trim().toLowerCase() : null;
+
+    if (fromDate) {
+      params.push(fromDate);
+      extraWhere += ` AND p.payment_date >= $${params.length}`;
+    }
+    if (toDate) {
+      params.push(toDate);
+      extraWhere += ` AND p.payment_date <= $${params.length}`;
+    }
+    if (agentId) {
+      params.push(agentId);
+      extraWhere += ` AND p.recorded_by = $${params.length}`;
+    }
+    if (mode && mode !== 'all') {
+      if (mode === 'bank') {
+        extraWhere += ` AND LOWER(p.payment_mode) IN ('neft', 'imps', 'cheque', 'bank', 'rtgs')`;
+      } else {
+        params.push(mode);
+        extraWhere += ` AND LOWER(p.payment_mode) = $${params.length}`;
+      }
+    }
+
+    const { rows } = await query(
+      `SELECT p.id, p.receipt_number, p.loan_id, p.customer_id, p.amount,
+              p.allocation_penalty, p.allocation_interest, p.allocation_principal,
+              p.principal_component, p.interest_component,
+              p.payment_mode, p.reference_no, p.payment_date, p.status,
+              p.reversal_reason, p.recorded_by,
+              l.loan_number,
+              c.full_name AS customer_name, c.tamil_name AS customer_tamil_name, c.phone,
+              u.name AS agent_name
+       FROM payments p
+       JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
+       JOIN customers c ON c.id = p.customer_id AND c.organization_id = p.organization_id
+       LEFT JOIN users u ON u.id = p.recorded_by
+       WHERE ${loanScope.clause}${extraWhere}
+       ORDER BY p.payment_date DESC, p.id DESC`,
+      params
+    );
+
+    let totalCollectedP = 0;
+    let totalReversedP = 0;
+    let completedCount = 0;
+    let reversedCount = 0;
+    let cashP = 0;
+    let upiP = 0;
+    let bankP = 0;
+    let otherP = 0;
+
+    for (const r of rows) {
+      const amtP = toPaise(r.amount);
+      if (r.status === 'reversed') {
+        totalReversedP += amtP;
+        reversedCount += 1;
+      } else {
+        totalCollectedP += amtP;
+        completedCount += 1;
+        const m = String(r.payment_mode || '').trim().toLowerCase();
+        if (m === 'cash') cashP += amtP;
+        else if (m === 'upi') upiP += amtP;
+        else if (['neft', 'imps', 'cheque', 'bank', 'rtgs'].includes(m)) bankP += amtP;
+        else otherP += amtP;
+      }
+    }
+
+    return res.json({
+      summary: {
+        total_collected: fromPaise(totalCollectedP),
+        total_reversed: fromPaise(totalReversedP),
+        completed_count: completedCount,
+        reversed_count: reversedCount,
+      },
+      by_mode: {
+        cash: fromPaise(cashP),
+        upi: fromPaise(upiP),
+        bank: fromPaise(bankP),
+        other: fromPaise(otherP),
+      },
+      rows,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/overdue', authenticateToken, requirePermission('reports', 'view'), async (req, res) => {
+  try {
+    const loanScope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 1,
+    });
+
+    const asOfDateStr = toIsoDate(req.query.as_of_date, toIsoDate(new Date()));
+    const asOfMs = Date.parse(`${asOfDateStr}T00:00:00Z`);
+    const agentId = req.query.agent_id ? Number(req.query.agent_id) : null;
+
+    const params = [...loanScope.params];
+    let agentClause = '';
+    if (agentId) {
+      params.push(agentId);
+      agentClause = ` AND l.assigned_to = $${params.length}`;
+    }
+
+    const loansRes = await query(
+      `SELECT l.id, l.loan_number, l.status, l.next_due_date, l.emi_amount,
+              l.principal_amount, l.principal_paid, l.total_interest, l.interest_paid, l.penalty_paid,
+              l.assigned_to,
+              c.full_name AS customer_name, c.tamil_name AS customer_tamil_name, c.phone, c.city,
+              u.name AS agent_name
+       FROM loans l
+       JOIN customers c ON c.id = l.customer_id AND c.organization_id = l.organization_id
+       LEFT JOIN users u ON u.id = l.assigned_to
+       WHERE l.status != 'closed' AND ${loanScope.clause}${agentClause}
+       ORDER BY l.next_due_date ASC NULLS LAST`,
+      params
+    );
+
+    const loanIds = loansRes.rows.map((l) => l.id);
+    const schedByLoan = new Map();
+
+    if (loanIds.length > 0) {
+      const placeholders = loanIds.map((_, i) => `$${i + 2}`).join(',');
+      const schedRes = await query(
+        `SELECT * FROM repayment_schedule
+         WHERE organization_id = $1 AND loan_id IN (${placeholders}) AND status != 'paid'
+         ORDER BY installment_no ASC`,
+        [req.auth.organizationId, ...loanIds]
+      );
+      for (const s of schedRes.rows) {
+        if (!schedByLoan.has(s.loan_id)) schedByLoan.set(s.loan_id, []);
+        schedByLoan.get(s.loan_id).push(s);
+      }
+    }
+
+    const overdueRows = [];
+    let totalOverdueAmountP = 0;
+
+    for (const l of loansRes.rows) {
+      const unpaid = schedByLoan.get(l.id) || [];
+      const overdueInsts = unpaid.filter((inst) => {
+        const dStr = toIsoDate(inst.due_date, null);
+        return inst.status === 'overdue' || (dStr && Date.parse(`${dStr}T00:00:00Z`) < asOfMs);
+      });
+
+      if (overdueInsts.length === 0 && l.status !== 'overdue') continue;
+
+      let overdueAmtP = 0;
+      let earliestDueStr = toIsoDate(l.next_due_date, null);
+
+      for (const inst of overdueInsts) {
+        const dStr = toIsoDate(inst.due_date, null);
+        if (dStr && (!earliestDueStr || dStr < earliestDueStr)) earliestDueStr = dStr;
+        const remP = Math.max(0, toPaise(inst.principal_due) - toPaise(inst.principal_paid));
+        const remI = Math.max(0, toPaise(inst.interest_due) - toPaise(inst.interest_paid));
+        overdueAmtP += remP + remI;
+      }
+
+      if (overdueInsts.length === 0 && l.status === 'overdue') {
+        const remP = Math.max(0, toPaise(l.principal_amount) - toPaise(l.principal_paid));
+        const remI = Math.max(0, toPaise(l.total_interest) - toPaise(l.interest_paid));
+        overdueAmtP = remP + remI;
+      }
+
+      const dpd = earliestDueStr
+        ? Math.max(0, Math.floor((asOfMs - Date.parse(`${earliestDueStr}T00:00:00Z`)) / 86400000))
+        : 0;
+
+      totalOverdueAmountP += overdueAmtP;
+
+      overdueRows.push({
+        loan_id: l.id,
+        loan_number: l.loan_number,
+        customer_name: l.customer_name,
+        customer_tamil_name: l.customer_tamil_name,
+        phone: l.phone,
+        city: l.city,
+        agent_id: l.assigned_to,
+        agent_name: l.agent_name || 'Unassigned',
+        overdue_installments: overdueInsts.length || 1,
+        earliest_due_date: earliestDueStr,
+        days_past_due: dpd,
+        overdue_amount: fromPaise(overdueAmtP),
+      });
+    }
+
+    overdueRows.sort((a, b) => b.days_past_due - a.days_past_due);
+
+    return res.json({
+      as_of_date: asOfDateStr,
+      summary: {
+        overdue_loans_count: overdueRows.length,
+        total_overdue_amount: fromPaise(totalOverdueAmountP),
+      },
+      rows: overdueRows,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
 
 router.get('/portfolio', authenticateToken, requirePermission('reports', 'view'), async (req, res) => {
   try {
@@ -34,7 +257,7 @@ router.get('/portfolio', authenticateToken, requirePermission('reports', 'view')
               COALESCE(SUM(p.amount), 0)::numeric AS total_amount
        FROM payments p
        JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
-       WHERE ${loanScope.clause}
+       WHERE ${loanScope.clause} AND p.status = 'completed'
        GROUP BY p.payment_mode`,
       loanScope.params
     );
@@ -51,7 +274,78 @@ router.get('/portfolio', authenticateToken, requirePermission('reports', 'view')
       loanScope.params
     );
 
+    const allLoansRes = await query(
+      `SELECT l.id, l.status, l.principal_amount, l.principal_paid, l.total_interest, l.interest_paid, l.penalty_paid,
+              lp.late_penalty_rate, lp.grace_period_days
+       FROM loans l
+       LEFT JOIN loan_products lp ON lp.id = l.product_id AND lp.organization_id = l.organization_id
+       WHERE ${loanScope.clause}`,
+      loanScope.params
+    );
+
+    let activeCount = 0;
+    let closedCount = 0;
+    let overdueCount = 0;
+    let totalDisbursedP = 0;
+    let totalExpectedP = 0;
+    let outPrincipalP = 0;
+    let outInterestP = 0;
+    let outPenaltyP = 0;
+
+    const openLoanIds = [];
+    for (const l of allLoansRes.rows) {
+      if (l.status === 'closed') {
+        closedCount += 1;
+      } else {
+        activeCount += 1;
+        if (l.status === 'overdue') overdueCount += 1;
+        outPrincipalP += Math.max(0, toPaise(l.principal_amount) - toPaise(l.principal_paid));
+        outInterestP += Math.max(0, toPaise(l.total_interest) - toPaise(l.interest_paid));
+        if (Number(l.late_penalty_rate || 0) > 0) openLoanIds.push(l.id);
+      }
+      totalDisbursedP += toPaise(l.principal_amount);
+      totalExpectedP += toPaise(l.principal_amount) + toPaise(l.total_interest);
+    }
+
+    if (openLoanIds.length > 0) {
+      const placeholders = openLoanIds.map((_, i) => `$${i + 2}`).join(',');
+      const schedRes = await query(
+        `SELECT * FROM repayment_schedule
+         WHERE organization_id = $1 AND loan_id IN (${placeholders}) AND status != 'paid'`,
+        [req.auth.organizationId, ...openLoanIds]
+      );
+      const schedMap = new Map();
+      for (const s of schedRes.rows) {
+        if (!schedMap.has(s.loan_id)) schedMap.set(s.loan_id, []);
+        schedMap.get(s.loan_id).push(s);
+      }
+      for (const l of allLoansRes.rows) {
+        if (l.status !== 'closed' && Number(l.late_penalty_rate || 0) > 0) {
+          outPenaltyP += calculateOverduePenaltyPaise({
+            loan: l,
+            schedule: schedMap.get(l.id) || [],
+            latePenaltyRate: l.late_penalty_rate,
+            gracePeriodDays: l.grace_period_days || 0,
+          });
+        }
+      }
+    }
+
+    const totalCollectedP = byMode.rows.reduce((s, m) => s + toPaise(m.total_amount), 0);
+    const efficiencyPct = totalExpectedP > 0 ? +((totalCollectedP / totalExpectedP) * 100).toFixed(2) : 0;
+
     res.json({
+      summary: {
+        active_loans_count: activeCount,
+        closed_loans_count: closedCount,
+        overdue_loans_count: overdueCount,
+        total_disbursed: fromPaise(totalDisbursedP),
+        total_collected: fromPaise(totalCollectedP),
+        total_outstanding_principal: fromPaise(outPrincipalP),
+        total_outstanding_interest: fromPaise(outInterestP),
+        total_outstanding_penalty: fromPaise(outPenaltyP),
+        collection_efficiency_pct: efficiencyPct,
+      },
       by_status: byStatus.rows,
       by_payment_mode: byMode.rows,
       overdue_accounts: overdueDetails.rows,
@@ -130,14 +424,14 @@ router.get('/export-csv', authenticateToken, requirePermission('reports', 'expor
           r.interest_rate,
           r.rate_period,
           r.status,
-          r.next_due_date || '',
+          toIsoDate(r.next_due_date, ''),
         ].join(',')
       );
     }
 
-    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="financepro-loan-ledger.csv"');
-    res.send(csvLines.join('\n'));
+    res.send('\uFEFF' + csvLines.join('\n'));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

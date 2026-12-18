@@ -75,7 +75,7 @@ router.get('/summary', authenticateToken, requirePermission('dashboard', 'view')
        FROM payments p
        JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
        JOIN customers c ON c.id = p.customer_id AND c.organization_id = p.organization_id
-       WHERE ${loanScope.clause}
+       WHERE ${loanScope.clause} AND p.status = 'completed'
        ORDER BY p.payment_date DESC, p.id DESC
        LIMIT 5`,
       loanScope.params

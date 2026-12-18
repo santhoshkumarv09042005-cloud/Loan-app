@@ -27,7 +27,7 @@ export async function runMigrations(pool, engine = 'postgres') {
 
   const files = fs
     .readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith('.sql'))
+    .filter((f) => f.endsWith('.sql') && !f.endsWith('.down.sql'))
     .sort();
 
   const { rows: appliedRows } = await pool.query('SELECT filename FROM schema_migrations');
@@ -55,6 +55,27 @@ export async function runMigrations(pool, engine = 'postgres') {
   }
 
   return newlyApplied;
+}
+
+export async function rollbackMigration(pool, filename, engine = 'postgres') {
+  const downFilename = filename.replace(/\.sql$/, '.down.sql');
+  const downPath = path.join(MIGRATIONS_DIR, downFilename);
+  if (!fs.existsSync(downPath)) {
+    throw new Error(`Down migration not found: ${downFilename}`);
+  }
+  let sql = fs.readFileSync(downPath, 'utf-8');
+  if (engine !== 'postgres') {
+    sql = stripPgOnlyBlocks(sql);
+  }
+  await pool.query('BEGIN');
+  try {
+    await pool.query(sql);
+    await pool.query('DELETE FROM schema_migrations WHERE filename = $1', [filename]);
+    await pool.query('COMMIT');
+  } catch (err) {
+    await pool.query('ROLLBACK');
+    throw err;
+  }
 }
 
 // Allow running directly: node src/db/migrate.js

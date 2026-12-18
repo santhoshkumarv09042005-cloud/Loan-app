@@ -1,9 +1,27 @@
-import React, { useState, useEffect } from 'react';
-import { X, CheckCircle2, Copy, Check, IndianRupee } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { X, CheckCircle2, Copy, Check, IndianRupee, Download, AlertCircle } from 'lucide-react';
 import { apiFetch } from '../api/client';
-import { formatINR } from '../i18n/translations';
+import { translations } from '../i18n/translations';
+import { useWorkspace } from '../context/WorkspaceContext';
+import { Money } from './ui';
+import { generatePaymentReceiptPDF } from '../utils/pdfReceipt';
+
+function newUuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
 
 export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecorded, lang = 'en' }) {
+  const { workspace } = useWorkspace();
+  const t = translations[lang] || translations.en;
+  const pt = t.payments;
+
   const [loans, setLoans] = useState([]);
   const [loanId, setLoanId] = useState(preselectedLoanId ? String(preselectedLoanId) : '');
   const [amount, setAmount] = useState('');
@@ -11,9 +29,26 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
   const [refNo, setRefNo] = useState('');
   const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
+
+  const [idempotencyKey, setIdempotencyKey] = useState(() => newUuid());
+  const [preview, setPreview] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [pdfDownloading, setPdfDownloading] = useState(false);
+
+  const previewReqSeq = useRef(0);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !submitting) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, submitting]);
 
   useEffect(() => {
     apiFetch('/loans').then((rows) => {
@@ -29,19 +64,89 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
     });
   }, [preselectedLoanId]);
 
+  // 300ms debounced allocation preview with AbortController
+  useEffect(() => {
+    if (receipt) return undefined;
+    const numericAmount = Number(amount);
+    if (!loanId || !Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setPreview(null);
+      setPreviewError('');
+      setPreviewLoading(false);
+      return undefined;
+    }
+
+    const seq = ++previewReqSeq.current;
+    const controller = new AbortController();
+    setPreviewLoading(true);
+    setPreviewError('');
+
+    const timer = setTimeout(async () => {
+      try {
+        const data = await apiFetch('/payments/preview', {
+          method: 'POST',
+          signal: controller.signal,
+          body: JSON.stringify({
+            loan_id: Number(loanId),
+            amount: numericAmount,
+            payment_date: payDate,
+          }),
+        });
+        if (seq === previewReqSeq.current) {
+          setPreview(data);
+          setPreviewError('');
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        if (seq === previewReqSeq.current) {
+          setPreview(null);
+          setPreviewError(err.message || 'Unable to preview allocation');
+        }
+      } finally {
+        if (seq === previewReqSeq.current) {
+          setPreviewLoading(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loanId, amount, payDate, receipt]);
+
   function handleLoanChange(id) {
     setLoanId(id);
+    setIdempotencyKey(newUuid());
+    setSubmitError('');
     const found = loans.find((l) => String(l.id) === String(id));
     if (found) setAmount(String(Math.round(Number(found.emi_amount))));
   }
 
+  function handleAmountChange(val) {
+    setAmount(val);
+    setIdempotencyKey(newUuid());
+    setSubmitError('');
+  }
+
+  function handleModeChange(val) {
+    setMode(val);
+    setIdempotencyKey(newUuid());
+    setSubmitError('');
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
+    if (submitting || previewError) return;
+    setSubmitError('');
     setSubmitting(true);
     try {
       const res = await apiFetch('/payments', {
         method: 'POST',
+        headers: {
+          'Idempotency-Key': idempotencyKey,
+        },
         body: JSON.stringify({
+          idempotency_key: idempotencyKey,
           loan_id: Number(loanId),
           amount: Number(amount),
           payment_mode: mode,
@@ -51,35 +156,72 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
         }),
       });
       setReceipt(res);
+      setIdempotencyKey(newUuid());
       onRecorded();
+    } catch (err) {
+      // Keep the same idempotencyKey so retries on network/timeout errors are safe
+      setSubmitError(err.message || 'Failed to record payment');
     } finally {
       setSubmitting(false);
     }
   }
 
+  const selectedLoan = loans.find((l) => String(l.id) === String(loanId));
+
+  const handleDownloadPDF = useCallback(async () => {
+    if (!receipt?.payment) return;
+    setPdfDownloading(true);
+    try {
+      await generatePaymentReceiptPDF({
+        payment: receipt.payment,
+        organizationName: workspace?.organization?.name || 'FinancePro',
+        loanNumber: selectedLoan?.loan_number || `#${receipt.payment.loan_id}`,
+        customerName: selectedLoan?.customer_name || '',
+        customerTamilName: selectedLoan?.customer_tamil_name || '',
+        customerPhone: selectedLoan?.phone || '',
+        collectorName: workspace?.user?.name || 'Staff',
+        remainingBalance: receipt.new_balance ?? 0,
+      });
+    } finally {
+      setPdfDownloading(false);
+    }
+  }, [receipt, selectedLoan, workspace]);
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => !submitting && onClose()} role="dialog" aria-modal="true">
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
             <h2 className="modal-title">
               <IndianRupee size={20} style={{ color: 'var(--primary)', verticalAlign: '-4px', marginRight: 6 }} />
-              {receipt
-                ? (lang === 'ta' ? 'இருமொழி வசூல் ரசீது' : 'Bilingual Payment Receipt')
-                : (lang === 'ta' ? 'தவணை பதிவு செய்' : 'Record Payment')}
+              {receipt ? pt.receiptTitle : pt.recordTitle}
             </h2>
           </div>
-          <button className="btn btn-secondary btn-sm btn-icon" onClick={onClose}><X size={16} /></button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm btn-icon"
+            onClick={onClose}
+            disabled={submitting}
+            aria-label={pt.cancel}
+          >
+            <X size={16} />
+          </button>
         </div>
 
         {!receipt ? (
           <form onSubmit={handleSubmit}>
             <div className="form-group">
-              <label className="form-label">{lang === 'ta' ? 'செயலில் உள்ள கடன் தேர்வு *' : 'Select Active / Overdue Loan *'}</label>
-              <select className="select" value={loanId} onChange={(e) => handleLoanChange(e.target.value)} required>
+              <label className="form-label" htmlFor="rp-loan">{pt.selectLoan}</label>
+              <select
+                id="rp-loan"
+                className="select"
+                value={loanId}
+                onChange={(e) => handleLoanChange(e.target.value)}
+                required
+              >
                 {loans.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.loan_number} — {l.customer_name} (Out: {formatINR(l.total_outstanding)})
+                    {l.loan_number} — {l.customer_name} (Out: ₹{Number(l.total_outstanding || 0).toLocaleString('en-IN')})
                   </option>
                 ))}
               </select>
@@ -87,12 +229,26 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
 
             <div className="grid-12" style={{ gap: 12 }}>
               <div className="col-6 form-group">
-                <label className="form-label">{lang === 'ta' ? 'பெறப்பட்ட தொகை (₹) *' : 'Amount Received (₹) *'}</label>
-                <input type="number" className="input tabular" value={amount} onChange={(e) => setAmount(e.target.value)} required min={1} />
+                <label className="form-label" htmlFor="rp-amount">{pt.amountLabel}</label>
+                <input
+                  id="rp-amount"
+                  type="number"
+                  step="0.01"
+                  className="input tabular"
+                  value={amount}
+                  onChange={(e) => handleAmountChange(e.target.value)}
+                  required
+                  min={0.01}
+                />
               </div>
               <div className="col-6 form-group">
-                <label className="form-label">{lang === 'ta' ? 'வசூல் முறை' : 'Payment Mode'}</label>
-                <select className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
+                <label className="form-label" htmlFor="rp-mode">{pt.modeLabel}</label>
+                <select
+                  id="rp-mode"
+                  className="select"
+                  value={mode}
+                  onChange={(e) => handleModeChange(e.target.value)}
+                >
                   <option value="UPI">UPI</option>
                   <option value="Cash">{lang === 'ta' ? 'பணம்' : 'Cash'}</option>
                   <option value="NEFT">NEFT / IMPS</option>
@@ -100,25 +256,99 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
                 </select>
               </div>
               <div className="col-6 form-group">
-                <label className="form-label">{lang === 'ta' ? 'தேதி' : 'Payment Date'}</label>
-                <input type="date" className="input" value={payDate} onChange={(e) => setPayDate(e.target.value)} />
+                <label className="form-label" htmlFor="rp-date">{pt.dateLabel}</label>
+                <input
+                  id="rp-date"
+                  type="date"
+                  className="input"
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                />
               </div>
               <div className="col-6 form-group">
-                <label className="form-label">{lang === 'ta' ? 'UTR / குறிப்பு எண்' : 'UTR / Reference No.'}</label>
-                <input className="input" value={refNo} onChange={(e) => setRefNo(e.target.value)} placeholder="e.g., UPI/6301198223" />
+                <label className="form-label" htmlFor="rp-ref">{pt.refLabel}</label>
+                <input
+                  id="rp-ref"
+                  className="input"
+                  value={refNo}
+                  onChange={(e) => setRefNo(e.target.value)}
+                  placeholder="e.g., UPI/6301198223"
+                />
               </div>
               <div className="col-12 form-group">
-                <label className="form-label">{lang === 'ta' ? 'குறிப்புகள்' : 'Notes'}</label>
-                <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={lang === 'ta' ? 'விரும்பினால் குறிப்பு' : 'Optional collection note'} />
+                <label className="form-label" htmlFor="rp-notes">{pt.notesLabel}</label>
+                <input
+                  id="rp-notes"
+                  className="input"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder={lang === 'ta' ? 'விரும்பினால் குறிப்பு' : 'Optional collection note'}
+                />
               </div>
             </div>
 
+            {/* Live Allocation Preview Card */}
+            {(previewLoading || preview || previewError) && (
+              <div className="callout callout-neutral" style={{ marginTop: 8, marginBottom: 12 }}>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                  <span className="form-label" style={{ margin: 0 }}>{pt.previewTitle}</span>
+                  {preview?.will_close && (
+                    <span className="badge badge-paid">{pt.willClose}</span>
+                  )}
+                </div>
+
+                {previewLoading ? (
+                  <div className="cell-sub">{pt.previewLoading}</div>
+                ) : previewError ? (
+                  <div className="row row-gap-2" style={{ color: 'var(--money-overdue)', fontSize: 'var(--fs-sm)' }}>
+                    <AlertCircle size={15} />
+                    <span>{previewError}</span>
+                  </div>
+                ) : preview ? (
+                  <div className="split-row">
+                    <div className="split-item">
+                      <span className="split-label">{pt.penalty}</span>
+                      <Money amount={preview.penalty} tone={preview.penalty > 0 ? 'overdue' : 'muted'} decimals className="split-value" />
+                    </div>
+                    <div className="split-item">
+                      <span className="split-label">{pt.interest}</span>
+                      <Money amount={preview.interest} tone="received" decimals className="split-value" />
+                    </div>
+                    <div className="split-item">
+                      <span className="split-label">{pt.principal}</span>
+                      <Money amount={preview.principal} tone="received" decimals className="split-value" />
+                    </div>
+                    <div className="split-item">
+                      <span className="split-label">{pt.newBalance}</span>
+                      <Money
+                        amount={preview.remaining_balance}
+                        tone={preview.will_close ? 'muted' : 'outstanding'}
+                        decimals
+                        className="split-value"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {submitError && (
+              <div className="alert alert-danger" style={{ marginBottom: 12 }}>
+                <AlertCircle size={18} />
+                <span>{submitError}</span>
+              </div>
+            )}
+
             <div className="modal-footer">
-              <button type="button" className="btn btn-secondary" onClick={onClose}>{lang === 'ta' ? 'ரத்து' : 'Cancel'}</button>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting
-                  ? (lang === 'ta' ? 'பதிவு செய்யப்படுகிறது...' : 'Recording...')
-                  : (lang === 'ta' ? 'சேமி & ரசீது உருவாக்கு' : 'Save Payment & Generate Receipt')}
+              <button type="button" className="btn btn-secondary" onClick={onClose} disabled={submitting}>
+                {pt.cancel}
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={submitting || previewLoading || Boolean(previewError) || !loanId || Number(amount) <= 0}
+              >
+                {submitting ? pt.recording : pt.submit}
               </button>
             </div>
           </form>
@@ -127,35 +357,51 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
             <div className="alert alert-success" style={{ marginBottom: 16 }}>
               <CheckCircle2 size={20} />
               <div>
-                <strong>{lang === 'ta' ? 'வசூல் பதிவாகியது!' : 'Payment Recorded!'}</strong>{' '}
-                {lang === 'ta' ? 'ரசீது' : 'Receipt'} <strong>{receipt.payment.receipt_number}</strong>
+                <strong>{pt.recordedSuccess}</strong>{' '}
+                {pt.receiptNo} <strong>{receipt.receipt_number || receipt.payment.receipt_number}</strong>
               </div>
             </div>
 
             <div className="callout callout-neutral" style={{ marginBottom: 16 }}>
               <div className="split-row">
                 <div className="split-item">
-                  <span className="split-label">{lang === 'ta' ? 'அசல் வரவு' : 'Principal Credited'}</span>
-                  <span className="split-value tabular text-primary-accent">{formatINR(receipt.payment.principal_component)}</span>
+                  <span className="split-label">{pt.penalty}</span>
+                  <Money amount={receipt.allocation?.penalty ?? receipt.payment.allocation_penalty ?? 0} tone="muted" decimals className="split-value" />
                 </div>
                 <div className="split-item">
-                  <span className="split-label">{lang === 'ta' ? 'வட்டி வரவு' : 'Interest Credited'}</span>
-                  <span className="split-value tabular text-warning">{formatINR(receipt.payment.interest_component)}</span>
+                  <span className="split-label">{pt.interest}</span>
+                  <Money amount={receipt.allocation?.interest ?? receipt.payment.interest_component} tone="received" decimals className="split-value" />
                 </div>
                 <div className="split-item">
-                  <span className="split-label">{lang === 'ta' ? 'மீதமுள்ள அசல்' : 'Remaining Principal'}</span>
-                  <span className="split-value tabular">{formatINR(receipt.remaining_principal)}</span>
+                  <span className="split-label">{pt.principal}</span>
+                  <Money amount={receipt.allocation?.principal ?? receipt.payment.principal_component} tone="received" decimals className="split-value" />
+                </div>
+                <div className="split-item">
+                  <span className="split-label">{pt.newBalance}</span>
+                  <Money amount={receipt.new_balance ?? 0} tone={receipt.new_balance === 0 ? 'muted' : 'outstanding'} decimals className="split-value" />
                 </div>
               </div>
             </div>
 
             <div className="form-group">
-              <label className="form-label">{lang === 'ta' ? 'பகிரக்கூடிய இருமொழி ரசீது (English + தமிழ்)' : 'Shareable Bilingual Receipt (English + தமிழ்)'}</label>
+              <label className="form-label">
+                {lang === 'ta' ? 'பகிரக்கூடிய இருமொழி ரசீது (English + தமிழ்)' : 'Shareable Bilingual Receipt (English + தமிழ்)'}
+              </label>
               <textarea className="textarea tamil-text" readOnly rows={4} value={receipt.bilingual_receipt} />
             </div>
 
             <div className="modal-footer">
               <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleDownloadPDF}
+                disabled={pdfDownloading}
+              >
+                <Download size={16} />
+                {pt.downloadPdf}
+              </button>
+              <button
+                type="button"
                 className="btn btn-secondary"
                 onClick={() => {
                   navigator.clipboard.writeText(receipt.bilingual_receipt);
@@ -163,9 +409,9 @@ export default function RecordPaymentModal({ preselectedLoanId, onClose, onRecor
                 }}
               >
                 {copied ? <Check size={16} style={{ color: 'var(--success)' }} /> : <Copy size={16} />}
-                {copied ? (lang === 'ta' ? 'நகலெடுக்கப்பட்டது!' : 'Copied Receipt!') : (lang === 'ta' ? 'ரசீது நகலெடு' : 'Copy Bilingual Receipt')}
+                {copied ? pt.copiedReceipt : pt.copyReceipt}
               </button>
-              <button className="btn btn-primary" onClick={onClose}>{lang === 'ta' ? 'முடிந்தது' : 'Done'}</button>
+              <button type="button" className="btn btn-primary" onClick={onClose}>{pt.done}</button>
             </div>
           </div>
         )}

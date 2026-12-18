@@ -13,6 +13,7 @@ import customerRoutes from './routes/customers.js';
 import loanRoutes from './routes/loans.js';
 import loanProductRoutes from './routes/loanProducts.js';
 import paymentRoutes from './routes/payments.js';
+import cashbookRoutes from './routes/cashbook.js';
 import communicationRoutes from './routes/communications.js';
 import reportRoutes from './routes/reports.js';
 
@@ -44,6 +45,7 @@ app.use('/api/customers', customerRoutes);
 app.use('/api/loans', loanRoutes);
 app.use('/api/loan-products', loanProductRoutes);
 app.use('/api/payments', paymentRoutes);
+app.use('/api/cashbook', cashbookRoutes);
 app.use('/api/communications', communicationRoutes);
 app.use('/api/reports', reportRoutes);
 

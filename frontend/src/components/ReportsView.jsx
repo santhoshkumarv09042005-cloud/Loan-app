@@ -1,239 +1,529 @@
-import React, { useState, useEffect } from 'react';
-import { Download, BarChart3, AlertTriangle, FileText, Inbox } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Download, FileText, AlertTriangle, Inbox } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { DonutChart, BarChart, EmptyState, Skeleton } from './ui';
+import { DonutChart, BarChart, EmptyState, Skeleton, SegmentedControl, Money } from './ui';
+import { generateReportPDF } from '../utils/pdfReport';
 
 const STATUS_COLORS = {
   active: 'var(--success)',
   overdue: 'var(--danger)',
   closed: 'var(--text-muted)',
 };
-
 const MODE_COLORS = ['var(--primary)', 'var(--success)', 'var(--warning)', 'var(--info)', 'var(--danger)'];
 
-export default function ReportsView({ lang }) {
-  const { can } = useWorkspace();
-  const t = translations[lang];
-  const [report, setReport] = useState(null);
+function downloadCsvWithBom(filename, headers, rows) {
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))];
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export default function ReportsView({ lang, refreshKey }) {
+  const { workspace, can } = useWorkspace();
+  const t = translations[lang] || translations.en;
+  const rt = t.reports;
+
+  const [tab, setTab] = useState('collections');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [agentId, setAgentId] = useState('');
+  const [mode, setMode] = useState('all');
+
+  const [agents, setAgents] = useState([]);
+  const [collectionsData, setCollectionsData] = useState(null);
+  const [overdueData, setOverdueData] = useState(null);
+  const [portfolioData, setPortfolioData] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
-    apiFetch('/reports/portfolio')
-      .then(setReport)
-      .catch((err) => setError(err.message || 'Failed to load reports'));
+    apiFetch('/users')
+      .then((res) => {
+        const list = Array.isArray(res) ? res : res?.users || [];
+        setAgents(list);
+      })
+      .catch(() => {
+        // Optional agent filter list
+      });
   }, []);
 
-  async function handleExportCsv() {
+  const loadTab = useCallback(() => {
+    setLoading(true);
     setError(null);
+    if (tab === 'collections') {
+      const qs = new URLSearchParams();
+      if (fromDate) qs.set('from_date', fromDate);
+      if (toDate) qs.set('to_date', toDate);
+      if (agentId) qs.set('agent_id', agentId);
+      if (mode && mode !== 'all') qs.set('mode', mode);
+      apiFetch(`/reports/collections?${qs.toString()}`)
+        .then(setCollectionsData)
+        .catch((err) => setError(err.message || 'Failed to load collections report'))
+        .finally(() => setLoading(false));
+    } else if (tab === 'overdue') {
+      const qs = new URLSearchParams();
+      if (asOfDate) qs.set('as_of_date', asOfDate);
+      if (agentId) qs.set('agent_id', agentId);
+      apiFetch(`/reports/overdue?${qs.toString()}`)
+        .then(setOverdueData)
+        .catch((err) => setError(err.message || 'Failed to load overdue report'))
+        .finally(() => setLoading(false));
+    } else {
+      apiFetch('/reports/portfolio')
+        .then(setPortfolioData)
+        .catch((err) => setError(err.message || 'Failed to load portfolio report'))
+        .finally(() => setLoading(false));
+    }
+  }, [tab, fromDate, toDate, asOfDate, agentId, mode]);
+
+  useEffect(() => {
+    loadTab();
+  }, [loadTab, refreshKey]);
+
+  const canExport = can('reports', 'export');
+  const orgName = workspace?.organization?.name || 'FinancePro';
+
+  async function handleExportCsv() {
     setExporting(true);
     try {
-      const csv = await apiFetch('/reports/export-csv');
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'financepro-loan-ledger.csv';
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || 'Export failed');
+      if (tab === 'collections' && collectionsData) {
+        downloadCsvWithBom(
+          'financepro-collections-report.csv',
+          ['Receipt #', 'Date', 'Loan #', 'Borrower', 'Tamil Name', 'Mode', 'Status', 'Agent', 'Amount'],
+          collectionsData.rows.map((r) => [
+            r.receipt_number,
+            String(r.payment_date).slice(0, 10),
+            r.loan_number,
+            r.customer_name,
+            r.customer_tamil_name || '',
+            r.payment_mode,
+            r.status,
+            r.agent_name || '',
+            r.amount,
+          ])
+        );
+      } else if (tab === 'overdue' && overdueData) {
+        downloadCsvWithBom(
+          'financepro-overdue-report.csv',
+          ['Loan #', 'Borrower', 'Tamil Name', 'Phone', 'Agent', 'Overdue Installments', 'Earliest Due', 'DPD', 'Overdue Amount'],
+          overdueData.rows.map((r) => [
+            r.loan_number,
+            r.customer_name,
+            r.customer_tamil_name || '',
+            r.phone,
+            r.agent_name,
+            r.overdue_installments,
+            r.earliest_due_date || '',
+            r.days_past_due,
+            r.overdue_amount,
+          ])
+        );
+      } else {
+        const csv = await apiFetch('/reports/export-csv');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'financepro-loan-ledger.csv';
+        a.click();
+        URL.revokeObjectURL(url);
+      }
     } finally {
       setExporting(false);
     }
   }
 
-  if (error) {
-    return (
-      <div className="card">
-        <div className="alert alert-danger"><AlertTriangle size={18} />{error}</div>
-      </div>
-    );
+  async function handleExportPdf() {
+    setExporting(true);
+    try {
+      if (tab === 'collections' && collectionsData) {
+        const s = collectionsData.summary;
+        await generateReportPDF({
+          organizationName: orgName,
+          reportTitle: 'Collections Report',
+          dateRangeLabel: `${fromDate || 'Start'} to ${toDate || 'Today'}`,
+          summaryItems: [
+            { label: 'Total Collected', value: formatINR(s.total_collected) },
+            { label: 'Cash', value: formatINR(collectionsData.by_mode.cash) },
+            { label: 'UPI', value: formatINR(collectionsData.by_mode.upi) },
+            { label: 'Reversed', value: formatINR(s.total_reversed) },
+          ],
+          columns: [
+            { key: 'receipt', label: 'Receipt #', weight: 1.1 },
+            { key: 'date', label: 'Date', weight: 0.9 },
+            { key: 'borrower', label: 'Borrower', weight: 1.4 },
+            { key: 'mode', label: 'Mode', weight: 0.7 },
+            { key: 'status', label: 'Status', weight: 0.8 },
+            { key: 'amount', label: 'Amount', weight: 0.9, align: 'right' },
+          ],
+          rows: collectionsData.rows.map((r) => ({
+            receipt: r.receipt_number,
+            date: String(r.payment_date).slice(0, 10),
+            borrower: r.customer_tamil_name ? `${r.customer_name} (${r.customer_tamil_name})` : r.customer_name,
+            mode: r.payment_mode,
+            status: r.status,
+            amount: formatINR(r.amount),
+          })),
+          filename: 'financepro-collections-report.pdf',
+        });
+      } else if (tab === 'overdue' && overdueData) {
+        const s = overdueData.summary;
+        await generateReportPDF({
+          organizationName: orgName,
+          reportTitle: 'Overdue Aging Report',
+          dateRangeLabel: `As of ${overdueData.as_of_date}`,
+          summaryItems: [
+            { label: 'Overdue Loans', value: String(s.overdue_loans_count) },
+            { label: 'Total Overdue', value: formatINR(s.total_overdue_amount) },
+          ],
+          columns: [
+            { key: 'loan', label: 'Loan #', weight: 1.0 },
+            { key: 'borrower', label: 'Borrower', weight: 1.4 },
+            { key: 'phone', label: 'Phone', weight: 0.9 },
+            { key: 'agent', label: 'Agent', weight: 1.0 },
+            { key: 'dpd', label: 'DPD', weight: 0.5, align: 'right' },
+            { key: 'amount', label: 'Overdue', weight: 0.9, align: 'right' },
+          ],
+          rows: overdueData.rows.map((r) => ({
+            loan: r.loan_number,
+            borrower: r.customer_name,
+            phone: r.phone,
+            agent: r.agent_name,
+            dpd: `${r.days_past_due}d`,
+            amount: formatINR(r.overdue_amount),
+          })),
+          filename: 'financepro-overdue-report.pdf',
+        });
+      } else if (tab === 'portfolio' && portfolioData) {
+        const s = portfolioData.summary || {};
+        await generateReportPDF({
+          organizationName: orgName,
+          reportTitle: 'Portfolio Summary Report',
+          dateRangeLabel: `As of ${new Date().toISOString().slice(0, 10)}`,
+          summaryItems: [
+            { label: 'Total Disbursed', value: formatINR(s.total_disbursed) },
+            { label: 'Total Collected', value: formatINR(s.total_collected) },
+            { label: 'Out. Principal', value: formatINR(s.total_outstanding_principal) },
+            { label: 'Efficiency', value: `${s.collection_efficiency_pct || 0}%` },
+          ],
+          columns: [
+            { key: 'status', label: 'Loan Status', weight: 1.2 },
+            { key: 'count', label: 'Loans', weight: 0.7, align: 'right' },
+            { key: 'pOut', label: 'Principal Out.', weight: 1.1, align: 'right' },
+            { key: 'iOut', label: 'Interest Out.', weight: 1.1, align: 'right' },
+          ],
+          rows: (portfolioData.by_status || []).map((st) => ({
+            status: st.status,
+            count: st.count,
+            pOut: formatINR(st.principal_outstanding),
+            iOut: formatINR(st.interest_outstanding),
+          })),
+          filename: 'financepro-portfolio-report.pdf',
+        });
+      }
+    } finally {
+      setExporting(false);
+    }
   }
-  if (!report) {
-    return (
-      <div className="grid-12">
-        <div className="col-12 page-header">
-          <Skeleton width={160} height={26} />
-          <Skeleton width={130} height={36} radius={8} />
-        </div>
-        <div className="col-6 card"><Skeleton height={180} radius={8} /></div>
-        <div className="col-6 card"><Skeleton height={180} radius={8} /></div>
-        <div className="col-12 card"><Skeleton height={220} radius={8} /></div>
-      </div>
-    );
-  }
 
-  const totalLoans = report.by_status.reduce((s, r) => s + r.count, 0);
-  const statusDonut = report.by_status.map((s) => ({
-    label: t.status[s.status] || s.status,
-    value: s.count,
-    color: STATUS_COLORS[s.status] || 'var(--text-muted)',
-  }));
-
-  const modeBar = report.by_payment_mode.map((m, i) => ({
-    label: m.payment_mode,
-    value: m.total_amount,
-    color: MODE_COLORS[i % MODE_COLORS.length],
-  }));
-
-  const totalCollected = report.by_payment_mode.reduce((s, m) => s + Number(m.total_amount || 0), 0);
+  const tabOptions = [
+    { value: 'collections', label: rt.collectionsTab },
+    { value: 'overdue', label: rt.overdueTab },
+    { value: 'portfolio', label: rt.portfolioTab },
+  ];
 
   return (
     <div className="grid-12">
-      {can('reports', 'export') && (
-        <div className="col-12 row row-end">
-          <button className="btn btn-primary" onClick={handleExportCsv} disabled={exporting}>
-            <Download size={16} strokeWidth={2} />
-            {exporting ? (lang === 'ta' ? 'ஏற்றுமதி...' : 'Exporting...') : t.actions.exportCsv}
-          </button>
+      {/* Tabs & Export Actions */}
+      <div className="col-12 card">
+        <div className="row row-gap-2 row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <SegmentedControl options={tabOptions} value={tab} onChange={setTab} />
+          {canExport && (
+            <div className="row row-gap-2">
+              <button type="button" className="btn btn-secondary" onClick={handleExportCsv} disabled={exporting || loading}>
+                <Download size={16} />
+                {rt.exportCsv}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={handleExportPdf} disabled={exporting || loading}>
+                <FileText size={16} />
+                {rt.exportPdf}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Filters */}
+        {tab !== 'portfolio' && (
+          <div className="row row-gap-2 row-wrap" style={{ marginTop: 14 }}>
+            {tab === 'collections' && (
+              <>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label" htmlFor="rep-from">{t.cashbook.fromDate}</label>
+                  <input id="rep-from" type="date" className="input" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label" htmlFor="rep-to">{t.cashbook.toDate}</label>
+                  <input id="rep-to" type="date" className="input" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label" htmlFor="rep-mode">{t.payments.modeLabel}</label>
+                  <select id="rep-mode" className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
+                    <option value="all">{rt.allModes}</option>
+                    <option value="cash">{rt.cashMode}</option>
+                    <option value="upi">{rt.upiMode}</option>
+                    <option value="bank">{rt.bankMode}</option>
+                  </select>
+                </div>
+              </>
+            )}
+            {tab === 'overdue' && (
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label" htmlFor="rep-asof">{rt.asOfDate}</label>
+                <input id="rep-asof" type="date" className="input" value={asOfDate} onChange={(e) => setAsOfDate(e.target.value)} />
+              </div>
+            )}
+            {agents.length > 0 && (
+              <div className="form-group" style={{ marginBottom: 0, minWidth: 170 }}>
+                <label className="form-label" htmlFor="rep-agent">{t.cashbook.agent}</label>
+                <select id="rep-agent" className="select" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
+                  <option value="">{t.cashbook.allAgents}</option>
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <div className="col-12 card">
+          <div className="alert alert-danger"><AlertTriangle size={18} />{error}</div>
         </div>
       )}
 
-      {/* Summary tiles */}
-      <div className="col-3 stat-tile">
-        <span className="stat-tile-label">{lang === 'ta' ? 'மொத்த கடன்கள்' : 'Total Loans'}</span>
-        <span className="stat-tile-value">{totalLoans}</span>
-      </div>
-      <div className="col-3 stat-tile">
-        <span className="stat-tile-label">{lang === 'ta' ? 'மொத்த வசூல்' : 'Total Collected'}</span>
-        <span className="stat-tile-value text-success">{formatINR(totalCollected)}</span>
-      </div>
-      <div className="col-3 stat-tile">
-        <span className="stat-tile-label">{lang === 'ta' ? 'நிலுவை கணக்குகள்' : 'Overdue Accounts'}</span>
-        <span className="stat-tile-value text-danger">{report.overdue_accounts.length}</span>
-      </div>
-      <div className="col-3 stat-tile">
-        <span className="stat-tile-label">{lang === 'ta' ? 'வசூல் முறைகள்' : 'Payment Modes'}</span>
-        <span className="stat-tile-value">{report.by_payment_mode.length}</span>
-      </div>
+      {loading ? (
+        <div className="col-12 card"><Skeleton height={220} /></div>
+      ) : tab === 'collections' && collectionsData ? (
+        <>
+          <div className="col-3 stat-tile">
+            <span className="stat-tile-label">{rt.totalCollected}</span>
+            <Money amount={collectionsData.summary.total_collected} tone="received" decimals className="stat-tile-value" />
+          </div>
+          <div className="col-3 stat-tile">
+            <span className="stat-tile-label">{rt.cashMode}</span>
+            <Money amount={collectionsData.by_mode.cash} tone="received" decimals className="stat-tile-value" />
+          </div>
+          <div className="col-3 stat-tile">
+            <span className="stat-tile-label">{rt.upiMode}</span>
+            <Money amount={collectionsData.by_mode.upi} tone="received" decimals className="stat-tile-value" />
+          </div>
+          <div className="col-3 stat-tile">
+            <span className="stat-tile-label">{rt.totalReversed}</span>
+            <Money amount={collectionsData.summary.total_reversed} tone="muted" decimals className="stat-tile-value" />
+          </div>
 
-      {/* Status donut */}
-      <div className="col-6 card">
-        <div className="card-header">
-          <h3 className="card-title">
-            <BarChart3 size={18} style={{ color: 'var(--primary)' }} />
-            {lang === 'ta' ? 'கடன் நிலை வாரியான போர்ட்ஃபோலியோ' : 'Portfolio by Loan Status'}
-          </h3>
-        </div>
-        <div style={{ padding: '8px 0' }}>
-          <DonutChart data={statusDonut} centerValue={String(totalLoans)} centerLabel={lang === 'ta' ? 'கடன்கள்' : 'Loans'} />
-        </div>
-        <div className="table-wrap" style={{ marginTop: 12 }}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>{lang === 'ta' ? 'நிலை' : 'Status'}</th>
-                <th className="num-right">{lang === 'ta' ? 'கடன்கள்' : 'Loans'}</th>
-                <th className="num-right">{lang === 'ta' ? 'அசல்' : 'Principal Out.'}</th>
-                <th className="num-right">{lang === 'ta' ? 'வட்டி' : 'Interest Out.'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.by_status.map((s) => (
-                <tr key={s.status}>
-                  <td><span className={`badge badge-dot badge-${s.status}`}>{t.status[s.status] || s.status}</span></td>
-                  <td className="num-right cell-strong">{s.count}</td>
-                  <td className="num-right tabular">{formatINR(s.principal_outstanding)}</td>
-                  <td className="num-right tabular">{formatINR(s.interest_outstanding)}</td>
-                </tr>
+          <div className="col-12 card card-flush">
+            <div className="table-wrap desktop-only">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Receipt #</th>
+                    <th>{t.payments.dateCol}</th>
+                    <th>Loan #</th>
+                    <th>{t.payments.borrowerCol}</th>
+                    <th>{t.payments.modeLabel}</th>
+                    <th>{t.payments.statusCol}</th>
+                    <th>{t.cashbook.agent}</th>
+                    <th className="num-right">{t.payments.totalPaidCol}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {collectionsData.rows.length === 0 ? (
+                    <tr><td colSpan={8}><EmptyState icon={Inbox} title={t.payments.noPayments} /></td></tr>
+                  ) : (
+                    collectionsData.rows.map((r) => (
+                      <tr key={r.id}>
+                        <td className="cell-strong">{r.receipt_number}</td>
+                        <td className="tabular">{String(r.payment_date).slice(0, 10)}</td>
+                        <td>{r.loan_number}</td>
+                        <td>
+                          <div className="cell-strong">{r.customer_name}</div>
+                          {r.customer_tamil_name && <div className="cell-sub tamil-text">{r.customer_tamil_name}</div>}
+                        </td>
+                        <td><span className="badge badge-soft">{r.payment_mode}</span></td>
+                        <td>
+                          <span className={`badge ${r.status === 'reversed' ? 'badge-closed' : 'badge-paid'}`}>
+                            {t.status[r.status] || r.status}
+                          </span>
+                        </td>
+                        <td>{r.agent_name || '—'}</td>
+                        <td className="num-right cell-strong">
+                          <Money amount={r.amount} tone={r.status === 'reversed' ? 'muted' : 'received'} decimals />
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mobile-only" style={{ padding: 12 }}>
+              {collectionsData.rows.map((r) => (
+                <div key={r.id} className="audit-mobile-card" style={{ marginBottom: 10 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                    <span className="cell-strong">{r.receipt_number}</span>
+                    <Money amount={r.amount} tone={r.status === 'reversed' ? 'muted' : 'received'} decimals className="cell-strong" />
+                  </div>
+                  <div className="cell-sub">{r.customer_name} • {r.payment_mode} • {String(r.payment_date).slice(0, 10)}</div>
+                </div>
               ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </div>
+          </div>
+        </>
+      ) : tab === 'overdue' && overdueData ? (
+        <>
+          <div className="col-6 stat-tile">
+            <span className="stat-tile-label">{rt.overdueLoans}</span>
+            <span className="stat-tile-value tabular">{overdueData.summary.overdue_loans_count}</span>
+          </div>
+          <div className="col-6 stat-tile">
+            <span className="stat-tile-label">{rt.totalOverdue}</span>
+            <Money amount={overdueData.summary.total_overdue_amount} tone="overdue" decimals className="stat-tile-value" />
+          </div>
 
-      {/* Mode bar chart */}
-      <div className="col-6 card">
-        <div className="card-header">
-          <h3 className="card-title">
-            <BarChart3 size={18} style={{ color: 'var(--success)' }} />
-            {lang === 'ta' ? 'வசூல் முறை வாரியான சேகரிப்பு' : 'Collections by Payment Mode'}
-          </h3>
-        </div>
-        {modeBar.length > 0 ? (
-          <div style={{ padding: '8px 0' }}>
-            <BarChart
-              data={modeBar}
-              height={200}
-              formatValue={(v) => '₹' + (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : v)}
+          <div className="col-12 card card-flush">
+            <div className="table-wrap desktop-only">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Loan #</th>
+                    <th>{t.payments.borrowerCol}</th>
+                    <th>Phone</th>
+                    <th>{t.cashbook.agent}</th>
+                    <th className="num-right">{rt.dpd}</th>
+                    <th className="num-right">{rt.totalOverdue}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overdueData.rows.length === 0 ? (
+                    <tr><td colSpan={6}><EmptyState icon={Inbox} title="No overdue accounts" /></td></tr>
+                  ) : (
+                    overdueData.rows.map((r) => (
+                      <tr key={r.loan_id}>
+                        <td className="cell-strong">{r.loan_number}</td>
+                        <td>
+                          <div className="cell-strong">{r.customer_name}</div>
+                          {r.customer_tamil_name && <div className="cell-sub tamil-text">{r.customer_tamil_name}</div>}
+                        </td>
+                        <td className="tabular">{r.phone}</td>
+                        <td>{r.agent_name}</td>
+                        <td className="num-right tabular"><span className="badge badge-overdue">{r.days_past_due} {rt.days}</span></td>
+                        <td className="num-right cell-strong">
+                          <Money amount={r.overdue_amount} tone="overdue" decimals />
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mobile-only" style={{ padding: 12 }}>
+              {overdueData.rows.map((r) => (
+                <div key={r.loan_id} className="audit-mobile-card" style={{ marginBottom: 10 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                    <span className="cell-strong">{r.loan_number}</span>
+                    <span className="badge badge-overdue">{r.days_past_due} {rt.days}</span>
+                  </div>
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                    <span className="cell-sub">{r.customer_name} • {r.phone}</span>
+                    <Money amount={r.overdue_amount} tone="overdue" decimals className="cell-strong" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      ) : portfolioData ? (
+        <>
+          <div className="col-3 stat-tile">
+            <span className="stat-tile-label">{rt.activeLoans} / {rt.closedLoans}</span>
+            <span className="stat-tile-value tabular">
+              {portfolioData.summary?.active_loans_count ?? 0} / {portfolioData.summary?.closed_loans_count ?? 0}
+            </span>
+          </div>
+          <div className="col-3 stat-tile">
+            <span className="stat-tile-label">{rt.totalDisbursed}</span>
+            <Money amount={portfolioData.summary?.total_disbursed ?? 0} tone="outstanding" className="stat-tile-value" />
+          </div>
+          <div className="col-3 stat-tile">
+            <span className="stat-tile-label">{rt.totalCollected}</span>
+            <Money amount={portfolioData.summary?.total_collected ?? 0} tone="received" className="stat-tile-value" />
+          </div>
+          <div className="col-3 stat-tile">
+            <span className="stat-tile-label">{rt.collectionEfficiency}</span>
+            <span className="stat-tile-value tabular">{portfolioData.summary?.collection_efficiency_pct ?? 0}%</span>
+          </div>
+
+          <div className="col-4 stat-tile">
+            <span className="stat-tile-label">{rt.outstandingPrincipal}</span>
+            <Money amount={portfolioData.summary?.total_outstanding_principal ?? 0} tone="outstanding" decimals className="stat-tile-value" />
+          </div>
+          <div className="col-4 stat-tile">
+            <span className="stat-tile-label">{rt.outstandingInterest}</span>
+            <Money amount={portfolioData.summary?.total_outstanding_interest ?? 0} tone="outstanding" decimals className="stat-tile-value" />
+          </div>
+          <div className="col-4 stat-tile">
+            <span className="stat-tile-label">{rt.outstandingPenalty}</span>
+            <Money
+              amount={portfolioData.summary?.total_outstanding_penalty ?? 0}
+              tone={(portfolioData.summary?.total_outstanding_penalty ?? 0) > 0 ? 'overdue' : 'muted'}
+              decimals
+              className="stat-tile-value"
             />
           </div>
-        ) : (
-          <EmptyState icon={Inbox} title={lang === 'ta' ? 'தரவு இல்லை' : 'No data'} />
-        )}
-        <div className="table-wrap" style={{ marginTop: 12 }}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>{lang === 'ta' ? 'முறை' : 'Mode'}</th>
-                <th className="num-right">{lang === 'ta' ? 'பரிவர்த்தனைகள்' : 'Txns'}</th>
-                <th className="num-right">{lang === 'ta' ? 'மொத்த வசூல்' : 'Total Collected'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.by_payment_mode.map((m) => (
-                <tr key={m.payment_mode}>
-                  <td><span className="badge badge-upcoming">{m.payment_mode}</span></td>
-                  <td className="num-right tabular">{m.count}</td>
-                  <td className="num-right cell-strong text-success">{formatINR(m.total_amount)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
 
-      {/* Overdue accounts */}
-      <div className="col-12 card card-flush">
-        <div className="card-header" style={{ margin: 0, padding: 'var(--space-5) var(--space-5) var(--space-3)' }}>
-          <h3 className="card-title">
-            <AlertTriangle size={18} style={{ color: 'var(--danger)' }} />
-            {lang === 'ta' ? 'கவனம் தேவையான நிலுவை கணக்குகள்' : 'Overdue Accounts Requiring Attention'}
-          </h3>
-          <span className="pill-meta pill-meta-warning">{report.overdue_accounts.length} {lang === 'ta' ? 'கணக்குகள்' : 'accounts'}</span>
-        </div>
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Loan #</th>
-                <th>{lang === 'ta' ? 'வாடிக்கையாளர்' : 'Borrower'}</th>
-                <th>{lang === 'ta' ? 'தொலைபேசி' : 'Phone'}</th>
-                <th>{lang === 'ta' ? 'நகரம்' : 'City'}</th>
-                <th>{lang === 'ta' ? 'அடுத்த தவணை தேதி' : 'Next Due Date'}</th>
-                <th className="num-right">{lang === 'ta' ? 'அசல்' : 'Principal Out.'}</th>
-                <th className="num-right">{lang === 'ta' ? 'வட்டி' : 'Interest Out.'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.overdue_accounts.map((o) => (
-                <tr key={o.loan_number}>
-                  <td className="cell-strong">{o.loan_number}</td>
-                  <td>
-                    <div className="cell-strong">{o.full_name}</div>
-                    {o.tamil_name && <div className="cell-sub tamil-text">{o.tamil_name}</div>}
-                  </td>
-                  <td className="tabular">{o.phone}</td>
-                  <td>{o.city}</td>
-                  <td className="tabular text-danger font-semibold">{String(o.next_due_date).slice(0, 10)}</td>
-                  <td className="num-right tabular">{formatINR(o.principal_outstanding)}</td>
-                  <td className="num-right tabular">{formatINR(o.interest_outstanding)}</td>
-                </tr>
-              ))}
-              {report.overdue_accounts.length === 0 && (
-                <tr>
-                  <td colSpan={7}>
-                    <EmptyState icon={FileText} title={lang === 'ta' ? 'நிலுவை கணக்குகள் இல்லை!' : 'No overdue accounts!'} />
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+          <div className="col-6 card">
+            <div className="card-header">
+              <div className="card-title">{lang === 'ta' ? 'நிலை வாரியான கடன் பிரிவு' : 'Portfolio by Status'}</div>
+            </div>
+            <DonutChart
+              segments={portfolioData.by_status.map((s) => ({
+                label: t.status[s.status] || s.status,
+                value: s.count,
+                color: STATUS_COLORS[s.status] || 'var(--text-muted)',
+              }))}
+              centerValue={portfolioData.by_status.reduce((s, r) => s + r.count, 0)}
+              centerLabel={lang === 'ta' ? 'கடன்கள்' : 'Loans'}
+            />
+          </div>
+
+          <div className="col-6 card">
+            <div className="card-header">
+              <div className="card-title">{lang === 'ta' ? 'வசூல் முறை வாரியாக' : 'Collections by Mode'}</div>
+            </div>
+            <BarChart
+              items={portfolioData.by_payment_mode.map((m, i) => ({
+                label: m.payment_mode,
+                value: m.total_amount,
+                color: MODE_COLORS[i % MODE_COLORS.length],
+              }))}
+              formatValue={formatINR}
+            />
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
