@@ -92,7 +92,7 @@ export function formatINRFromPaise(paise) {
 }
 
 let cachedFontCss = null;
-function getEmbeddedFontCss() {
+export function getEmbeddedFontCss() {
   if (cachedFontCss !== null) return cachedFontCss;
   const interPath = '/usr/share/fonts/inter/InterVariable.ttf';
   const tamilRegPath = '/usr/share/fonts/noto/NotoSansTamil-Regular.ttf';
@@ -350,8 +350,7 @@ async function getBrowser() {
   return browserPromise;
 }
 
-export async function renderReceiptPdfBuffer(data) {
-  const html = buildReceiptHtml(data);
+export async function renderHtmlToPdfBuffer(html, pdfOptions = {}) {
   const browser = await getBrowser();
   const context = await browser.newContext();
   try {
@@ -370,11 +369,17 @@ export async function renderReceiptPdfBuffer(data) {
       format: 'A4',
       printBackground: true,
       margin: { top: '0mm', right: '0mm', bottom: '0mm', left: '0mm' },
+      ...pdfOptions,
     });
     return Buffer.from(pdfBuffer);
   } finally {
     await context.close();
   }
+}
+
+export async function renderReceiptPdfBuffer(data) {
+  const html = buildReceiptHtml(data);
+  return renderHtmlToPdfBuffer(html);
 }
 
 export async function closeReceiptBrowser() {

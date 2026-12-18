@@ -4,66 +4,74 @@ import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission, buildScopeFilter } from '../middleware/authz.js';
 import { writeAuditLog } from '../utils/audit.js';
 import { toPaise, fromPaise, toIsoDate, calculateOverduePenaltyPaise } from '../utils/loanMath.js';
+import { buildLoanLedgerWorkbook, DEFAULT_XLSX_ROW_CAP, getKolkataTodayDate } from '../utils/xlsxLedger.js';
+import { renderCollectionsReportPdfBuffer } from '../utils/reportRenderer.js';
 
 const router = express.Router();
 
+async function fetchCollectionsRows(req) {
+  const loanScope = buildScopeFilter({
+    auth: req.auth,
+    alias: 'l',
+    userColumn: 'created_by',
+    assigneeColumn: 'assigned_to',
+    branchColumn: 'branch_id',
+    startIndex: 1,
+  });
+
+  const params = [...loanScope.params];
+  let extraWhere = '';
+
+  const fromDate = toIsoDate(req.query.from_date, null);
+  const toDate = toIsoDate(req.query.to_date, null);
+  const agentId = req.query.agent_id ? Number(req.query.agent_id) : null;
+  const mode = req.query.mode ? String(req.query.mode).trim().toLowerCase() : null;
+
+  if (fromDate) {
+    params.push(fromDate);
+    extraWhere += ` AND p.payment_date >= $${params.length}`;
+  }
+  if (toDate) {
+    params.push(toDate);
+    extraWhere += ` AND p.payment_date <= $${params.length}`;
+  }
+  if (agentId) {
+    params.push(agentId);
+    extraWhere += ` AND p.recorded_by = $${params.length}`;
+  }
+  if (mode && mode !== 'all') {
+    if (mode === 'bank') {
+      extraWhere += ` AND LOWER(p.payment_mode) IN ('neft', 'imps', 'cheque', 'bank', 'rtgs')`;
+    } else {
+      params.push(mode);
+      extraWhere += ` AND LOWER(p.payment_mode) = $${params.length}`;
+    }
+  }
+
+  const { rows } = await query(
+    `SELECT p.id, p.receipt_number, p.loan_id, p.customer_id, p.amount,
+            p.allocation_penalty, p.allocation_interest, p.allocation_principal,
+            p.principal_component, p.interest_component,
+            p.payment_mode, p.reference_no, p.payment_date, p.status,
+            p.reversal_reason, p.recorded_by,
+            l.loan_number,
+            c.full_name AS customer_name, c.tamil_name AS customer_tamil_name, c.phone,
+            u.name AS agent_name
+     FROM payments p
+     JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
+     JOIN customers c ON c.id = p.customer_id AND c.organization_id = p.organization_id
+     LEFT JOIN users u ON u.id = p.recorded_by
+     WHERE ${loanScope.clause}${extraWhere}
+     ORDER BY p.payment_date DESC, p.id DESC`,
+    params
+  );
+
+  return { rows, fromDate, toDate };
+}
+
 router.get('/collections', authenticateToken, requirePermission('reports', 'view'), async (req, res) => {
   try {
-    const loanScope = buildScopeFilter({
-      auth: req.auth,
-      alias: 'l',
-      userColumn: 'created_by',
-      assigneeColumn: 'assigned_to',
-      branchColumn: 'branch_id',
-      startIndex: 1,
-    });
-
-    const params = [...loanScope.params];
-    let extraWhere = '';
-
-    const fromDate = toIsoDate(req.query.from_date, null);
-    const toDate = toIsoDate(req.query.to_date, null);
-    const agentId = req.query.agent_id ? Number(req.query.agent_id) : null;
-    const mode = req.query.mode ? String(req.query.mode).trim().toLowerCase() : null;
-
-    if (fromDate) {
-      params.push(fromDate);
-      extraWhere += ` AND p.payment_date >= $${params.length}`;
-    }
-    if (toDate) {
-      params.push(toDate);
-      extraWhere += ` AND p.payment_date <= $${params.length}`;
-    }
-    if (agentId) {
-      params.push(agentId);
-      extraWhere += ` AND p.recorded_by = $${params.length}`;
-    }
-    if (mode && mode !== 'all') {
-      if (mode === 'bank') {
-        extraWhere += ` AND LOWER(p.payment_mode) IN ('neft', 'imps', 'cheque', 'bank', 'rtgs')`;
-      } else {
-        params.push(mode);
-        extraWhere += ` AND LOWER(p.payment_mode) = $${params.length}`;
-      }
-    }
-
-    const { rows } = await query(
-      `SELECT p.id, p.receipt_number, p.loan_id, p.customer_id, p.amount,
-              p.allocation_penalty, p.allocation_interest, p.allocation_principal,
-              p.principal_component, p.interest_component,
-              p.payment_mode, p.reference_no, p.payment_date, p.status,
-              p.reversal_reason, p.recorded_by,
-              l.loan_number,
-              c.full_name AS customer_name, c.tamil_name AS customer_tamil_name, c.phone,
-              u.name AS agent_name
-       FROM payments p
-       JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
-       JOIN customers c ON c.id = p.customer_id AND c.organization_id = p.organization_id
-       LEFT JOIN users u ON u.id = p.recorded_by
-       WHERE ${loanScope.clause}${extraWhere}
-       ORDER BY p.payment_date DESC, p.id DESC`,
-      params
-    );
+    const { rows } = await fetchCollectionsRows(req);
 
     let totalCollectedP = 0;
     let totalReversedP = 0;
@@ -105,6 +113,41 @@ router.get('/collections', authenticateToken, requirePermission('reports', 'view
       },
       rows,
     });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/collections.pdf', authenticateToken, requirePermission('reports', 'export'), async (req, res) => {
+  try {
+    const [{ rows, fromDate, toDate }, orgRes] = await Promise.all([
+      fetchCollectionsRows(req),
+      query(`SELECT name FROM organizations WHERE id = $1`, [req.auth.organizationId]),
+    ]);
+
+    const orgName = orgRes.rows[0]?.name || 'FinancePro';
+    const { iso } = getKolkataTodayDate();
+    const dateRangeLabel = `${fromDate || 'Start'} to ${toDate || 'Today'}`;
+
+    const pdfBuffer = await renderCollectionsReportPdfBuffer({
+      orgName,
+      dateRangeLabel,
+      rows,
+    });
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'report.exported',
+      resourceType: 'report',
+      resourceId: 'collections-pdf',
+      afterState: { format: 'pdf', rowCount: rows.length, recordScope: req.auth.recordScope },
+      req,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="financepro-collections-report-${iso}.pdf"`);
+    return res.send(pdfBuffer);
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -352,6 +395,79 @@ router.get('/portfolio', authenticateToken, requirePermission('reports', 'view')
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/export-xlsx', authenticateToken, requirePermission('reports', 'export'), async (req, res) => {
+  try {
+    const loanScope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 1,
+    });
+
+    const rowCap = Number(req.query.row_cap) > 0 ? Math.min(DEFAULT_XLSX_ROW_CAP, Number(req.query.row_cap)) : DEFAULT_XLSX_ROW_CAP;
+
+    const [orgRes, rowsRes, colRes] = await Promise.all([
+      query(`SELECT name FROM organizations WHERE id = $1`, [req.auth.organizationId]),
+      query(
+        `SELECT l.loan_number, c.full_name, c.tamil_name, c.phone, l.loan_type,
+                l.principal_amount, l.principal_paid,
+                l.total_interest, l.interest_paid,
+                l.interest_rate, l.rate_period, l.status, l.next_due_date
+         FROM loans l
+         JOIN customers c ON c.id = l.customer_id AND c.organization_id = l.organization_id
+         WHERE ${loanScope.clause}
+         ORDER BY l.id ASC
+         LIMIT ${rowCap + 1}`,
+        loanScope.params
+      ),
+      query(
+        `SELECT COALESCE(SUM(p.amount), 0)::numeric AS total_collected
+         FROM payments p
+         JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
+         WHERE ${loanScope.clause} AND p.status = 'completed'`,
+        loanScope.params
+      ),
+    ]);
+
+    const organizationName = orgRes.rows[0]?.name || 'FinancePro';
+    const totalCompletedCollected = Number(colRes.rows[0]?.total_collected || 0);
+
+    const { workbook, filename } = await buildLoanLedgerWorkbook({
+      organizationName,
+      rows: rowsRes.rows,
+      totalCompletedCollected,
+      rowCap,
+    });
+
+    await writeAuditLog(null, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      action: 'report.exported',
+      resourceType: 'report',
+      resourceId: 'loan-ledger-xlsx',
+      afterState: {
+        format: 'xlsx',
+        rowCount: Math.min(rowsRes.rows.length, rowCap),
+        capped: rowsRes.rows.length > rowCap,
+        recordScope: req.auth.recordScope,
+      },
+      req,
+    });
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    await workbook.xlsx.write(res);
+    return res.end();
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 
