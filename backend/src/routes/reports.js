@@ -34,7 +34,7 @@ router.get('/portfolio', authenticateToken, requirePermission('reports', 'view')
               COALESCE(SUM(p.amount), 0)::numeric AS total_amount
        FROM payments p
        JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
-       WHERE ${loanScope.clause}
+       WHERE ${loanScope.clause} AND p.status = 'completed'
        GROUP BY p.payment_mode`,
       loanScope.params
     );

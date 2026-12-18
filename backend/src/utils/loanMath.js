@@ -195,3 +195,334 @@ export function generateBilingualReminder({
   if (language === 'ta') return taTemplates[tone] || taTemplates.polite;
   return `${enTemplates[tone] || enTemplates.polite}\n\n${taTemplates[tone] || taTemplates.polite}`;
 }
+
+export function toPaise(amount) {
+  const num = Number(amount || 0);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100);
+}
+
+export function fromPaise(paise) {
+  return Math.round(Number(paise || 0)) / 100;
+}
+
+/**
+ * Deterministic overdue penalty calculation in integer paise.
+ * Charges `latePenaltyRate`% on overdue unpaid installments past `gracePeriodDays`,
+ * minus any `loan.penalty_paid` already collected.
+ */
+export function calculateOverduePenaltyPaise({
+  loan,
+  schedule = [],
+  latePenaltyRate = 0,
+  gracePeriodDays = 0,
+  asOfDate = null,
+}) {
+  const rate = Number(latePenaltyRate ?? loan?.late_penalty_rate ?? 0);
+  if (!rate || rate <= 0) return 0;
+
+  const refDate = asOfDate ? new Date(asOfDate) : new Date();
+  const refTime = Date.UTC(refDate.getUTCFullYear(), refDate.getUTCMonth(), refDate.getUTCDate());
+  const graceMs = Math.max(0, Number(gracePeriodDays ?? loan?.grace_period_days ?? 0)) * 86400000;
+
+  let grossPenaltyPaise = 0;
+  for (const inst of schedule) {
+    if (inst.status === 'paid') continue;
+    const due = new Date(inst.due_date);
+    const dueTime = Date.UTC(due.getUTCFullYear(), due.getUTCMonth(), due.getUTCDate());
+    const isOverdue = inst.status === 'overdue' || dueTime + graceMs < refTime;
+    if (!isOverdue) continue;
+
+    const remInt = Math.max(0, toPaise(inst.interest_due) - toPaise(inst.interest_paid));
+    const remPrin = Math.max(0, toPaise(inst.principal_due) - toPaise(inst.principal_paid));
+    const remTotal = remInt + remPrin;
+    if (remTotal > 0) {
+      grossPenaltyPaise += Math.round((remTotal * rate) / 100);
+    }
+  }
+
+  const alreadyPaidPenaltyPaise = toPaise(loan?.penalty_paid || 0);
+  return Math.max(0, grossPenaltyPaise - alreadyPaidPenaltyPaise);
+}
+
+/**
+ * Shared payment allocation waterfall used by both /payments/preview and POST /payments.
+ * Strict order: Penalty -> Interest -> Principal, computed in integer paise.
+ */
+export function allocatePayment({
+  loan,
+  schedule = [],
+  amount,
+  penaltyDue = null,
+  latePenaltyRate = 0,
+  gracePeriodDays = 0,
+  asOfDate = null,
+  paymentDate = null,
+}) {
+  const amountPaise = toPaise(amount);
+  if (!Number.isFinite(Number(amount)) || amountPaise <= 0) {
+    const err = new Error('Payment amount must be greater than zero');
+    err.status = 400;
+    throw err;
+  }
+  if (!loan) {
+    const err = new Error('Loan is required');
+    err.status = 404;
+    throw err;
+  }
+  if (loan.status === 'closed') {
+    const err = new Error('Loan is already closed');
+    err.status = 400;
+    throw err;
+  }
+
+  const payDateStr = paymentDate || new Date().toISOString().slice(0, 10);
+  const unpaidSchedule = schedule
+    .filter((r) => r.status !== 'paid')
+    .sort((a, b) => Number(a.installment_no) - Number(b.installment_no));
+
+  const penaltyPaise =
+    penaltyDue !== null && penaltyDue !== undefined
+      ? Math.max(0, toPaise(penaltyDue))
+      : calculateOverduePenaltyPaise({
+          loan,
+          schedule: unpaidSchedule,
+          latePenaltyRate,
+          gracePeriodDays,
+          asOfDate: asOfDate || payDateStr,
+        });
+
+  let remInterestPaise = 0;
+  let remPrincipalPaise = 0;
+
+  if (unpaidSchedule.length > 0) {
+    for (const inst of unpaidSchedule) {
+      remInterestPaise += Math.max(0, toPaise(inst.interest_due) - toPaise(inst.interest_paid));
+      remPrincipalPaise += Math.max(0, toPaise(inst.principal_due) - toPaise(inst.principal_paid));
+    }
+  } else {
+    remInterestPaise = Math.max(0, toPaise(loan.total_interest) - toPaise(loan.interest_paid));
+    remPrincipalPaise = Math.max(0, toPaise(loan.principal_amount) - toPaise(loan.principal_paid));
+  }
+
+  const totalOutstandingPaise = penaltyPaise + remInterestPaise + remPrincipalPaise;
+  if (amountPaise > totalOutstandingPaise) {
+    const err = new Error(
+      `Payment amount (${formatINR(fromPaise(amountPaise))}) exceeds total outstanding balance (${formatINR(fromPaise(totalOutstandingPaise))})`
+    );
+    err.status = 400;
+    err.exceedsOutstanding = true;
+    err.totalOutstanding = fromPaise(totalOutstandingPaise);
+    throw err;
+  }
+
+  let remainingPaise = amountPaise;
+
+  // 1. Penalty first
+  const allocPenaltyPaise = Math.min(remainingPaise, penaltyPaise);
+  remainingPaise -= allocPenaltyPaise;
+
+  // 2. Interest second (across unpaid installments, then any loan-level interest)
+  let allocInterestPaise = 0;
+  const instState = unpaidSchedule.map((inst) => ({
+    id: inst.id,
+    installment_no: inst.installment_no,
+    due_date: inst.due_date,
+    original_status: inst.status,
+    interest_due_p: toPaise(inst.interest_due),
+    principal_due_p: toPaise(inst.principal_due),
+    interest_paid_p: toPaise(inst.interest_paid),
+    principal_paid_p: toPaise(inst.principal_paid),
+    paid_date: inst.paid_date,
+    changed: false,
+  }));
+
+  for (const st of instState) {
+    if (remainingPaise <= 0) break;
+    const remI = Math.max(0, st.interest_due_p - st.interest_paid_p);
+    if (remI > 0) {
+      const payI = Math.min(remainingPaise, remI);
+      st.interest_paid_p += payI;
+      allocInterestPaise += payI;
+      remainingPaise -= payI;
+      st.changed = true;
+    }
+  }
+
+  if (remainingPaise > 0 && unpaidSchedule.length === 0) {
+    const payI = Math.min(remainingPaise, remInterestPaise);
+    allocInterestPaise += payI;
+    remainingPaise -= payI;
+  }
+
+  // 3. Principal third (across unpaid installments, then any remaining principal)
+  let allocPrincipalPaise = 0;
+  for (const st of instState) {
+    if (remainingPaise <= 0) break;
+    const remP = Math.max(0, st.principal_due_p - st.principal_paid_p);
+    if (remP > 0) {
+      const payP = Math.min(remainingPaise, remP);
+      st.principal_paid_p += payP;
+      allocPrincipalPaise += payP;
+      remainingPaise -= payP;
+      st.changed = true;
+    }
+  }
+
+  if (remainingPaise > 0) {
+    allocPrincipalPaise += remainingPaise;
+    remainingPaise = 0;
+  }
+
+  const installmentUpdates = [];
+  for (const st of instState) {
+    if (!st.changed) continue;
+    const isFullyPaid =
+      st.interest_paid_p >= st.interest_due_p && st.principal_paid_p >= st.principal_due_p;
+    installmentUpdates.push({
+      id: st.id,
+      installment_no: st.installment_no,
+      interest_paid: fromPaise(st.interest_paid_p),
+      principal_paid: fromPaise(st.principal_paid_p),
+      status: isFullyPaid ? 'paid' : 'partially_paid',
+      paid_date: isFullyPaid ? payDateStr : st.paid_date,
+    });
+  }
+
+  const newOutstandingPaise = Math.max(0, totalOutstandingPaise - amountPaise);
+  const willClose = newOutstandingPaise === 0;
+
+  const newPrincipalPaidPaise = Math.min(
+    toPaise(loan.principal_amount),
+    toPaise(loan.principal_paid) + allocPrincipalPaise
+  );
+  const newInterestPaidPaise = Math.min(
+    toPaise(loan.total_interest),
+    toPaise(loan.interest_paid) + allocInterestPaise
+  );
+  const newPenaltyPaidPaise = toPaise(loan.penalty_paid || 0) + allocPenaltyPaise;
+
+  return {
+    penalty: fromPaise(allocPenaltyPaise),
+    interest: fromPaise(allocInterestPaise),
+    principal: fromPaise(allocPrincipalPaise),
+    remaining_balance: fromPaise(newOutstandingPaise),
+    will_close: willClose,
+    total_outstanding_before: fromPaise(totalOutstandingPaise),
+    new_principal_paid: fromPaise(newPrincipalPaidPaise),
+    new_interest_paid: fromPaise(newInterestPaidPaise),
+    new_penalty_paid: fromPaise(newPenaltyPaidPaise),
+    installment_updates: installmentUpdates,
+  };
+}
+
+/**
+ * Deterministically recompute schedule and loan balances/status from remaining completed payments.
+ * Used during payment reversal so reversing either the latest or an older payment stays exact.
+ */
+export function recomputeLoanFromPayments({ loan, schedule = [], completedPayments = [], asOfDate = null }) {
+  const refDate = asOfDate ? new Date(asOfDate) : new Date();
+  const refTime = Date.UTC(refDate.getUTCFullYear(), refDate.getUTCMonth(), refDate.getUTCDate());
+
+  const instStates = [...schedule]
+    .sort((a, b) => Number(a.installment_no) - Number(b.installment_no))
+    .map((inst) => {
+      const due = new Date(inst.due_date);
+      const dueTime = Date.UTC(due.getUTCFullYear(), due.getUTCMonth(), due.getUTCDate());
+      return {
+        id: inst.id,
+        installment_no: inst.installment_no,
+        due_date: inst.due_date,
+        interest_due_p: toPaise(inst.interest_due),
+        principal_due_p: toPaise(inst.principal_due),
+        interest_paid_p: 0,
+        principal_paid_p: 0,
+        status: dueTime < refTime ? 'overdue' : 'upcoming',
+        paid_date: null,
+      };
+    });
+
+  let totalPenaltyPaidP = 0;
+  let totalInterestPaidP = 0;
+  let totalPrincipalPaidP = 0;
+
+  const orderedPayments = [...completedPayments].sort((a, b) => {
+    const da = String(a.payment_date || '').localeCompare(String(b.payment_date || ''));
+    if (da !== 0) return da;
+    return Number(a.id) - Number(b.id);
+  });
+
+  for (const p of orderedPayments) {
+    const pPen = toPaise(p.allocation_penalty ?? 0);
+    let pInt = toPaise(p.allocation_interest ?? p.interest_component ?? 0);
+    let pPrin = toPaise(p.allocation_principal ?? p.principal_component ?? 0);
+    const payDateStr = String(p.payment_date || new Date().toISOString()).slice(0, 10);
+
+    totalPenaltyPaidP += pPen;
+    totalInterestPaidP += pInt;
+    totalPrincipalPaidP += pPrin;
+
+    for (const st of instStates) {
+      if (pInt <= 0 && pPrin <= 0) break;
+      const remI = Math.max(0, st.interest_due_p - st.interest_paid_p);
+      if (pInt > 0 && remI > 0) {
+        const takeI = Math.min(pInt, remI);
+        st.interest_paid_p += takeI;
+        pInt -= takeI;
+      }
+      const remP = Math.max(0, st.principal_due_p - st.principal_paid_p);
+      if (pPrin > 0 && remP > 0) {
+        const takeP = Math.min(pPrin, remP);
+        st.principal_paid_p += takeP;
+        pPrin -= takeP;
+      }
+
+      const fullyPaid = st.interest_paid_p >= st.interest_due_p && st.principal_paid_p >= st.principal_due_p;
+      const anyPaid = st.interest_paid_p > 0 || st.principal_paid_p > 0;
+      if (fullyPaid) {
+        st.status = 'paid';
+        st.paid_date = payDateStr;
+      } else if (anyPaid) {
+        const due = new Date(st.due_date);
+        const dueTime = Date.UTC(due.getUTCFullYear(), due.getUTCMonth(), due.getUTCDate());
+        st.status = dueTime < refTime ? 'overdue' : 'partially_paid';
+      }
+    }
+  }
+
+  const unpaid = instStates.filter((st) => st.status !== 'paid');
+  let nextDueDate = null;
+  let newStatus = 'active';
+  if (instStates.length > 0) {
+    if (unpaid.length === 0) {
+      newStatus = 'closed';
+    } else {
+      nextDueDate = unpaid[0].due_date;
+      const hasOverdue = unpaid.some((st) => {
+        const due = new Date(st.due_date);
+        const dueTime = Date.UTC(due.getUTCFullYear(), due.getUTCMonth(), due.getUTCDate());
+        return st.status === 'overdue' || dueTime < refTime;
+      });
+      newStatus = hasOverdue ? 'overdue' : 'active';
+    }
+  } else {
+    const remP = Math.max(0, toPaise(loan.principal_amount) - totalPrincipalPaidP);
+    const remI = Math.max(0, toPaise(loan.total_interest) - totalInterestPaidP);
+    newStatus = remP === 0 && remI === 0 ? 'closed' : 'active';
+  }
+
+  return {
+    principal_paid: fromPaise(Math.min(toPaise(loan.principal_amount), totalPrincipalPaidP)),
+    interest_paid: fromPaise(Math.min(toPaise(loan.total_interest), totalInterestPaidP)),
+    penalty_paid: fromPaise(totalPenaltyPaidP),
+    next_due_date: nextDueDate,
+    status: newStatus,
+    schedule_states: instStates.map((st) => ({
+      id: st.id,
+      interest_paid: fromPaise(st.interest_paid_p),
+      principal_paid: fromPaise(st.principal_paid_p),
+      status: st.status,
+      paid_date: st.paid_date,
+    })),
+  };
+}
