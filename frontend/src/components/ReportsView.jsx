@@ -183,36 +183,39 @@ export default function ReportsView({ lang, refreshKey }) {
   async function handleExportPdf() {
     setExporting(true);
     try {
-      if (tab === 'collections' && collectionsData) {
-        const s = collectionsData.summary;
-        await generateReportPDF({
-          organizationName: orgName,
-          reportTitle: 'Collections Report',
-          dateRangeLabel: `${fromDate || 'Start'} to ${toDate || 'Today'}`,
-          summaryItems: [
-            { label: 'Total Collected', value: formatINR(s.total_collected) },
-            { label: 'Cash', value: formatINR(collectionsData.by_mode.cash) },
-            { label: 'UPI', value: formatINR(collectionsData.by_mode.upi) },
-            { label: 'Reversed', value: formatINR(s.total_reversed) },
-          ],
-          columns: [
-            { key: 'receipt', label: 'Receipt #', weight: 1.1 },
-            { key: 'date', label: 'Date', weight: 0.9 },
-            { key: 'borrower', label: 'Borrower', weight: 1.4 },
-            { key: 'mode', label: 'Mode', weight: 0.7 },
-            { key: 'status', label: 'Status', weight: 0.8 },
-            { key: 'amount', label: 'Amount', weight: 0.9, align: 'right' },
-          ],
-          rows: collectionsData.rows.map((r) => ({
-            receipt: r.receipt_number,
-            date: String(r.payment_date).slice(0, 10),
-            borrower: r.customer_tamil_name ? `${r.customer_name} (${r.customer_tamil_name})` : r.customer_name,
-            mode: r.payment_mode,
-            status: r.status,
-            amount: formatINR(r.amount),
-          })),
-          filename: 'financepro-collections-report.pdf',
-        });
+      if (tab === 'collections') {
+        const qs = new URLSearchParams();
+        if (fromDate) qs.set('from_date', fromDate);
+        if (toDate) qs.set('to_date', toDate);
+        if (agentId) qs.set('agent_id', agentId);
+        if (mode && mode !== 'all') qs.set('mode', mode);
+        const token = getToken();
+        const managedOrg = getActiveManagedOrg();
+        const headers = {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(managedOrg?.id ? { 'X-Organization-Id': String(managedOrg.id) } : {}),
+        };
+        const res = await fetch(`/api/reports/collections.pdf?${qs.toString()}`, { headers });
+        if (!res.ok) {
+          let msg = 'Failed to export Collections PDF';
+          try {
+            const d = await res.json();
+            if (d?.error) msg = d.error;
+          } catch {
+            // ignore
+          }
+          throw new Error(msg);
+        }
+        const cd = res.headers.get('content-disposition') || '';
+        const match = /filename="([^"]+)"/.exec(cd);
+        const filename = match?.[1] || 'financepro-collections-report.pdf';
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(url);
       } else if (tab === 'overdue' && overdueData) {
         const s = overdueData.summary;
         await generateReportPDF({
