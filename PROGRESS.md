@@ -1,13 +1,13 @@
 # FinancePro — Project Progress & AI Context
 
-*Last updated: 2026-12-17*
+*Last updated: 2026-12-18*
 
 ## 1. Current State & Branch
 - **Branch:** `ROMAABI` (merged `feat/role-based-navbar-atriowings` & closed feature branch; pending TL review → `main`).
 - **Branding:** Product **FinancePro** | Operator **Atriowings Technologies** (tenant org names preserved per workspace).
 - **Stack:** Node.js + Express + PostgreSQL (Neon) in `/home/spix/FinancePro/backend`; React + Vite + CSS design system in `/home/spix/FinancePro/frontend`.
 - **Live DB State:** Neon PostgreSQL reset & seeded via `npm run db:seed:fresh` (`scripts/seedFreshData.js`): **1 Super Admin + 5 Organizations** (`SOLO`, `SMALL`, `MEDIUM`, `ENTERPRISE`), 9 branches, 31 staff users, 33 customers, 26 loans, 22 payments, 6 customer portal accounts. See [CREDENTIALS.md](file:///home/spix/FinancePro/CREDENTIALS.md).
-- **Verification Status:** Backend `npm test` (15/15 passing across Phase 1 & Phase 2 suites); Frontend `npm run build` (0 errors).
+- **Verification Status:** Backend `npm test` (24/24 passing across Phase 1, Phase 2, and Phase 3 suites); Frontend `npm run build` (0 errors).
 
 ## 2. Architecture & Guardrails
 - **Multi-Tenant Isolation:** Every query and table enforces `organization_id` from `req.auth` (never trust client body/query/params). Non-super-admins ignore `X-Organization-Id`.
@@ -26,8 +26,12 @@
   - **Super Admin Platform Console (`006`–`007`):** Separate `Dashboard` (`PlatformDashboardView.jsx`), `Organizations` (`OrganizationsView.jsx` with accurate owner/branch/staff/customer/active-loan counts), `PlatformSystemSettingsView.jsx`, atomic org+owner onboarding, and time-bound/revocable `support_access_sessions` with live countdown banner and Business Owner visibility/revocation in `AuditLogsView.jsx`.
   - **UI/UX & Responsiveness:** Google Fonts (`Inter` + `Noto Sans Tamil`) with increased readable text scale (`14px–15px` base, `12px–13px` labels); streamlined `AuthScreen.jsx` (Admin & Team default + footer link for Customer Portal); role/page-scoped `+` FAB; and responsive Audit Logs (no left clipping, normalized `Super Admin` badge, clean action labels, mobile stacked cards).
 
-## 4. Next Up (Phase 3 — P0 Payments, Receipts & Reports)
-1. **Payment Allocation Preview & Idempotency:** Pre-submit waterfall breakdown (penalty → interest → principal), `idempotency_key` deduplication, and advance/partial/closure handling.
-2. **Reversal Workflow & Branded PDF Receipts:** Maker-checker or reason-mandated payment reversal (`audit_logs` + ledger adjustment) and downloadable/printable INR receipts with org prefix.
-3. **Agent Cashbook & Handover:** Daily collection reconciliation by agent/branch (`Cash` vs `UPI`/`NEFT`) and manager handover sign-off.
-4. **Reports & Exports:** Portfolio, overdue aging, collection summary, and branch performance reports with CSV/Excel/PDF export gated by `reports:export` and `record_scope`.
+- **Phase 3 — Payments, Receipts, Cashbook & Reports (2026-12-18):**
+  - **Core Payments, Idempotency & Reversal (`008`):** Integer-paise `allocatePayment` (Penalty → Interest → Principal) shared by `POST /api/payments/preview` and `POST /api/payments`; `Idempotency-Key` + SHA-256 fingerprint (`200` replay / `422` mismatch); atomic `FP-YYYY-NNNN` `receipt_counters` with `SELECT ... FOR UPDATE`; `POST /api/payments/:id/reverse` with mandatory reason (`>= 5` chars), deterministic `recomputeLoanFromPayments` (with `toIsoDate` `Date` normalization), and `PAYMENT_REVERSED` audit diffs.
+  - **Branded PDF Receipts & Reports (`jspdf`):** Client-side A4 PDF receipts (`pdfReceipt.js`) and report exports (`pdfReport.js`) with embedded `Inter` (`₹` support) and `Noto Sans Tamil`, `REVERSED` stamp, and UTF-8 BOM CSV exports.
+  - **Agent Cashbook & Core Reports (`009`):** `cash_handovers` (`GET /api/cashbook`, `POST /api/cashbook/handovers`, `POST /api/cashbook/handovers/:id/verify`), `CashbookView.jsx`, and tabbed `ReportsView.jsx` (`Collections`, `Overdue`, `Portfolio`) with strict RBAC and `isReadOnlyMode` enforcement.
+
+## 4. Next Up (Phase 4 — Enterprise Ops & Integrations)
+1. **WhatsApp / SMS Gateway & Automated Reminders:** Configurable notification templates and delivery logs.
+2. **Multi-Level Approval Chains & Maker-Checker:** Configurable disbursement and write-off workflows for Enterprise mode.
+3. **Branch Performance & Aging Analytics:** Scheduled EOD snapshots and branch target tracking.

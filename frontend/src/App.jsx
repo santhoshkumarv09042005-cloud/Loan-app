@@ -22,6 +22,7 @@ import {
   Sun,
   Moon,
   Monitor,
+  Wallet,
 } from 'lucide-react';
 import { apiFetch } from './api/client';
 import { translations } from './i18n/translations';
@@ -33,6 +34,7 @@ import DashboardView from './components/DashboardView';
 import LoansView from './components/LoansView';
 import CustomersView from './components/CustomersView';
 import PaymentsView from './components/PaymentsView';
+import CashbookView from './components/CashbookView';
 import CommHubView from './components/CommHubView';
 import CalculatorView from './components/CalculatorView';
 import ReportsView from './components/ReportsView';
@@ -52,6 +54,7 @@ const NAV_ICON_MAP = {
   loans: FileSpreadsheet,
   customers: Users,
   payments: IndianRupee,
+  cashbook: Wallet,
   communications: MessageSquare,
   calculator: Calculator,
   reports: BarChart3,
@@ -62,11 +65,11 @@ const NAV_ICON_MAP = {
 
 const ROLE_NAV_ALLOWLIST = {
   super_admin: ['platform_dashboard', 'organizations', 'audit', 'settings'],
-  business_owner: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
-  branch_manager: ['dashboard', 'customers', 'loans', 'payments', 'calculator', 'communications', 'reports', 'branches'],
+  business_owner: ['dashboard', 'customers', 'loans', 'payments', 'cashbook', 'calculator', 'communications', 'reports', 'branches', 'audit', 'settings'],
+  branch_manager: ['dashboard', 'customers', 'loans', 'payments', 'cashbook', 'calculator', 'communications', 'reports', 'branches'],
   loan_officer: ['dashboard', 'customers', 'loans', 'calculator'],
-  collection_agent: ['dashboard', 'customers', 'loans', 'payments', 'communications'],
-  auditor: ['dashboard', 'customers', 'loans', 'payments', 'reports', 'audit'],
+  collection_agent: ['dashboard', 'customers', 'loans', 'payments', 'cashbook', 'communications'],
+  auditor: ['dashboard', 'customers', 'loans', 'payments', 'cashbook', 'reports', 'audit'],
 };
 
 function getRoleNavLabel(itemId, role, lang, tNav, fallbackLabel) {
@@ -250,7 +253,7 @@ export default function App() {
     if (navRole === 'super_admin' || navRole === 'auditor') {
       return { core: navItems, ops: [] };
     }
-    const coreIds = new Set(['dashboard', 'customers', 'loans', 'payments', 'communications', 'calculator']);
+    const coreIds = new Set(['dashboard', 'customers', 'loans', 'payments', 'cashbook', 'communications', 'calculator']);
     const core = navItems.filter((n) => coreIds.has(n.id));
     const ops = navItems.filter((n) => !coreIds.has(n.id));
     return { core, ops };
@@ -847,6 +850,15 @@ export default function App() {
               />
             </RequirePermission>
           )}
+          {activeTab === 'cashbook' && (
+            <RequirePermission module="payments" action="view" lang={lang}>
+              <CashbookView
+                lang={lang}
+                refreshKey={refreshKey}
+                onDataChanged={triggerRefresh}
+              />
+            </RequirePermission>
+          )}
           {activeTab === 'communications' && (
             <RequirePermission module="communications" action="view" lang={lang}>
               <CommHubView
@@ -865,7 +877,7 @@ export default function App() {
           )}
           {activeTab === 'reports' && (
             <RequirePermission module="reports" action="view" lang={lang}>
-              <ReportsView lang={lang} />
+              <ReportsView lang={lang} refreshKey={refreshKey} />
             </RequirePermission>
           )}
           {activeTab === 'platform_dashboard' && effectiveRole === 'super_admin' && !isManagingTenant && (
