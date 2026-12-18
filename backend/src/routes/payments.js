@@ -12,6 +12,7 @@ import {
   toIsoDate,
 } from '../utils/loanMath.js';
 import { writeAuditLog, validateAuditReason } from '../utils/audit.js';
+import { renderReceiptPdfBuffer } from '../utils/receiptRenderer.js';
 
 const router = express.Router();
 
@@ -160,6 +161,86 @@ router.get('/', authenticateToken, requirePermission('payments', 'view'), async 
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/:id/receipt.pdf', authenticateToken, requirePermission('payments', 'view'), async (req, res) => {
+  try {
+    const paymentId = Number(req.params.id);
+    if (!Number.isInteger(paymentId) || paymentId <= 0) {
+      return res.status(400).json({ error: 'Invalid payment id' });
+    }
+
+    const scope = buildScopeFilter({
+      auth: req.auth,
+      alias: 'l',
+      userColumn: 'created_by',
+      assigneeColumn: 'assigned_to',
+      branchColumn: 'branch_id',
+      startIndex: 2,
+    });
+
+    const { rows } = await query(
+      `SELECT p.*,
+              l.loan_number, l.principal_amount, l.total_interest, l.principal_paid, l.interest_paid,
+              c.full_name AS customer_name, c.tamil_name AS customer_tamil_name, c.phone AS customer_phone,
+              o.name AS org_name,
+              u.name AS collector_name
+       FROM payments p
+       JOIN loans l ON l.id = p.loan_id AND l.organization_id = p.organization_id
+       JOIN customers c ON c.id = p.customer_id AND c.organization_id = p.organization_id
+       JOIN organizations o ON o.id = p.organization_id
+       LEFT JOIN users u ON u.id = p.recorded_by
+       WHERE p.id = $1 AND ${scope.clause}`,
+      [paymentId, ...scope.params]
+    );
+    const row = rows[0];
+    if (!row) {
+      return res.status(404).json({ error: 'Payment not found' });
+    }
+
+    const remainingBalance = fromPaise(
+      Math.max(
+        0,
+        toPaise(row.principal_amount) -
+          toPaise(row.principal_paid) +
+          (toPaise(row.total_interest) - toPaise(row.interest_paid))
+      )
+    );
+
+    const ts = row.created_at ? new Date(row.created_at) : new Date(`${toIsoDate(row.payment_date)}T00:00:00`);
+    const datePart = ts.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    const timePart = ts.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+    const revDate = row.reversed_at
+      ? new Date(row.reversed_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      : '';
+
+    const pdfBuffer = await renderReceiptPdfBuffer({
+      orgName: row.org_name,
+      receiptNumber: row.receipt_number,
+      dateTime: `${datePart} · ${timePart}`,
+      amount: row.amount,
+      allocationPenalty: row.allocation_penalty ?? 0,
+      allocationInterest: row.allocation_interest ?? row.interest_component ?? 0,
+      allocationPrincipal: row.allocation_principal ?? row.principal_component ?? 0,
+      status: row.status,
+      paymentMode: row.payment_mode,
+      customerName: row.customer_name,
+      customerNameTamil: row.customer_tamil_name,
+      customerPhone: row.customer_phone,
+      loanNumber: row.loan_number,
+      collectorName: row.collector_name || 'Staff',
+      remainingBalance,
+      reversalDate: revDate,
+      reversalReason: row.reversal_reason || '',
+    });
+
+    const safeFilename = String(row.receipt_number || `receipt-${row.id}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}.pdf"`);
+    return res.send(pdfBuffer);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 
