@@ -20,6 +20,7 @@ import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Skeleton, EmptyState } from './ui';
 import ReasonModal from './ReasonModal';
+import ModalPortal from './ModalPortal';
 
 const OPERATING_MODES = [
   { id: 'solo', enTitle: 'Solo Lender', taTitle: 'தனிநபர் கடன் வழங்குநர்' },
@@ -504,6 +505,7 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
 
       {/* Organization Detail Modal */}
       {(detailData || detailLoading) && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setDetailData(null)}>
           <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
             {detailLoading ? (
@@ -662,10 +664,12 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
             )}
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Edit Organization Modal */}
       {editOrg && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setEditOrg(null)}>
           <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -786,10 +790,12 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Create Organization & Business Admin Modal */}
       {showCreateOrg && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setShowCreateOrg(false)}>
           <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -933,10 +939,12 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Edit Staff / Business Owner inside Org Detail */}
       {editStaff && detailData && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setEditStaff(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
             <div className="modal-header">
@@ -1017,6 +1025,7 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {reasonModalState && (
@@ -1038,6 +1047,7 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
       )}
 
       {supportTargetOrg && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => !supportBusy && setSupportTargetOrg(null)}>
           <div className="modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -1110,6 +1120,7 @@ export default function OrganizationsView({ lang = 'en', showSummary = false, on
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

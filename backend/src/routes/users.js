@@ -5,6 +5,7 @@ import { authenticateToken } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/authz.js';
 import { writeAuditLog, validateAuditReason } from '../utils/audit.js';
 import { sendServerError } from '../utils/httpErrors.js';
+import { archiveDeletion, restoreDeletion, RestoreError } from '../utils/deletionArchive.js';
 
 const router = express.Router();
 
@@ -519,6 +520,13 @@ router.delete('/:id', authenticateToken, requirePermission('employees', 'delete'
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const undo = await archiveDeletion(client, {
+        organizationId: req.auth.organizationId,
+        actorUserId: req.auth.userId,
+        resourceType: 'user',
+        resourceId: targetId,
+        reason: validReason,
+      });
       await client.query('DELETE FROM user_roles WHERE user_id = $1 AND organization_id = $2', [
         targetId,
         req.auth.organizationId,
@@ -538,16 +546,48 @@ router.delete('/:id', authenticateToken, requirePermission('employees', 'delete'
         req,
       });
       await client.query('COMMIT');
+      res.json({ deleted: true, id: targetId, undo });
     } catch (txErr) {
       await client.query('ROLLBACK');
       throw txErr;
     } finally {
       client.release();
     }
-
-    res.json({ deleted: true, id: targetId });
   } catch (err) {
     return sendServerError(res, err, 'users');
+  }
+});
+
+router.post('/:id/restore', authenticateToken, requirePermission('employees', 'delete'), async (req, res) => {
+  if (!isAdminUser(req.auth)) {
+    return res.status(403).json({ error: 'Only Super Admin or Business Owner can restore user accounts' });
+  }
+  const targetId = Number(req.params.id);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return res.status(400).json({ error: 'Invalid user id', code: 'INVALID_ID' });
+  }
+  const pool = await getPool();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const user = await restoreDeletion(client, {
+      organizationId: req.auth.organizationId,
+      actorUserId: req.auth.userId,
+      resourceType: 'user',
+      resourceId: targetId,
+      token: req.body?.undoToken,
+      req,
+    });
+    await client.query('COMMIT');
+    return res.json({ restored: true, user });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (err instanceof RestoreError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
+    return sendServerError(res, err, 'users');
+  } finally {
+    client.release();
   }
 });
 

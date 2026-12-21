@@ -1,3 +1,4 @@
+import ModalPortal from './ModalPortal';
 import React, { useState } from 'react';
 import { X, AlertTriangle } from 'lucide-react';
 
@@ -29,6 +30,7 @@ export default function ReasonModal({
   }
 
   return (
+    <ModalPortal>
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
         <div className="modal-header">
@@ -97,5 +99,6 @@ export default function ReasonModal({
         </form>
       </div>
     </div>
+    </ModalPortal>
   );
 }

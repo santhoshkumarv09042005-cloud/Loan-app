@@ -10,7 +10,6 @@ import {
   Building2,
   Shield,
   Settings,
-  Menu,
   LogOut,
   Database,
   ShieldAlert,
@@ -47,6 +46,9 @@ import CreateLoanModal from './components/CreateLoanModal';
 import RecordPaymentModal from './components/RecordPaymentModal';
 import AddCustomerModal from './components/AddCustomerModal';
 import { Avatar, Breadcrumb } from './components/ui';
+import MorphMenuButton from './motion/MorphMenuButton';
+import PageTransition from './motion/PageTransition';
+import useAppNavigation from './hooks/useAppNavigation';
 
 const NAV_ICON_MAP = {
   dashboard: LayoutDashboard,
@@ -121,7 +123,6 @@ export default function App() {
       return null;
     }
   });
-  const [activeTab, setActiveTab] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [dashboardData, setDashboardData] = useState(null);
@@ -243,11 +244,17 @@ export default function App() {
     return items;
   }, [user, navRole, navigation, t.nav, overdueCount, lang]);
 
-  // Set role-specific default landing view when user logs in / switches workspace
-  useEffect(() => {
-    if (!user) return;
-    setActiveTab(navRole === 'super_admin' ? 'platform_dashboard' : 'dashboard');
-  }, [user?.id, navRole, activeManagedOrg?.id]);
+  // History-aware workspace navigation. Reset when the actor/workspace changes;
+  // the hook restores a permitted tab from history across reloads.
+  const defaultTab = navRole === 'super_admin' ? 'platform_dashboard' : 'dashboard';
+  const navigationResetKey = user ? `${user.id}:${navRole}:${activeManagedOrg?.id || ''}` : '';
+  const allowedNavIds = useMemo(() => navItems.map((item) => item.id), [navItems]);
+  const [activeTab, setActiveTab, navDirection] = useAppNavigation({
+    allowedIds: allowedNavIds,
+    defaultTab,
+    enabled: Boolean(user),
+    resetKey: navigationResetKey,
+  });
 
   const groupedNav = useMemo(() => {
     if (navRole === 'super_admin' || navRole === 'auditor') {
@@ -309,12 +316,15 @@ export default function App() {
     setFabOpen(false);
   }, [activeTab]);
 
-  // Route Guard: if activeTab is not permitted for the role, redirect to default landing tab
+  // Route Guard: if activeTab is not permitted for the role, replace it without
+  // adding a history entry so Back does not loop into the forbidden page.
   useEffect(() => {
     if (navItems.length > 0 && !navItems.some((n) => n.id === activeTab)) {
-      setActiveTab(navRole === 'super_admin' ? 'platform_dashboard' : navItems[0].id);
+      setActiveTab(navRole === 'super_admin' ? 'platform_dashboard' : navItems[0].id, {
+        replace: true,
+      });
     }
-  }, [navItems, activeTab, navRole]);
+  }, [navItems, activeTab, navRole, setActiveTab]);
 
   function triggerRefresh() {
     setRefreshKey((k) => k + 1);
@@ -441,7 +451,7 @@ export default function App() {
       {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
 
       {/* Sidebar */}
-      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
+      <aside id="primary-sidebar" className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
           <div className="brand-mark">FP</div>
           <div className="brand-text">
@@ -566,13 +576,13 @@ export default function App() {
       <div className="main-area">
         <header className="topbar">
           <div className="topbar-left">
-            <button
-              className="mobile-menu-btn"
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              aria-label="Toggle navigation"
-            >
-              <Menu size={19} strokeWidth={1.8} />
-            </button>
+            <MorphMenuButton
+              open={sidebarOpen}
+              onClick={() => setSidebarOpen((o) => !o)}
+              controlsId="primary-sidebar"
+              label={lang === 'ta' ? 'வழிசெலுத்தலைத் திற' : 'Open navigation'}
+              openLabel={lang === 'ta' ? 'வழிசெலுத்தலை மூடு' : 'Close navigation'}
+            />
             <div className="topbar-title tamil-text">{activeNavLabel}</div>
           </div>
 
@@ -807,115 +817,117 @@ export default function App() {
               </button>
             </div>
           )}
-          {activeTab === 'dashboard' && (
-            <RequirePermission module="dashboard" action="view" lang={lang}>
-              <DashboardView
-                data={dashboardData}
-                lang={lang}
-                onNavigate={setActiveTab}
-                onOpenQuickReminder={handleOpenQuickReminder}
-                onOpenCreateLoan={() => setShowCreateLoan(true)}
-                onOpenRecordPayment={() => handleOpenRecordPayment(null)}
-                onOpenAddCustomer={() => setShowAddCustomer(true)}
-              />
-            </RequirePermission>
-          )}
-          {activeTab === 'loans' && (
-            <RequirePermission module="loans" action="view" lang={lang}>
-              <LoansView
-                lang={lang}
-                refreshKey={refreshKey}
-                onOpenCreateLoan={() => setShowCreateLoan(true)}
-                onOpenRecordPayment={handleOpenRecordPayment}
-                onOpenQuickReminder={handleOpenQuickReminder}
-              />
-            </RequirePermission>
-          )}
-          {activeTab === 'customers' && (
-            <RequirePermission module="customers" action="view" lang={lang}>
-              <CustomersView
-                lang={lang}
-                refreshKey={refreshKey}
-                onOpenAddCustomer={() => setShowAddCustomer(true)}
-              />
-            </RequirePermission>
-          )}
-          {activeTab === 'payments' && (
-            <RequirePermission module="payments" action="view" lang={lang}>
-              <PaymentsView
-                lang={lang}
-                refreshKey={refreshKey}
-                onOpenRecordPayment={() => handleOpenRecordPayment(null)}
-                onDataChanged={triggerRefresh}
-              />
-            </RequirePermission>
-          )}
-          {activeTab === 'cashbook' && (
-            <RequirePermission module="payments" action="view" lang={lang}>
-              <CashbookView
-                lang={lang}
-                refreshKey={refreshKey}
-                onDataChanged={triggerRefresh}
-              />
-            </RequirePermission>
-          )}
-          {activeTab === 'communications' && (
-            <RequirePermission module="communications" action="view" lang={lang}>
-              <CommHubView
-                lang={lang}
-                preselectedLoanId={commLoanId}
-                preselectedTone={commTone}
-                refreshKey={refreshKey}
-                onDataChanged={triggerRefresh}
-              />
-            </RequirePermission>
-          )}
-          {activeTab === 'calculator' && (
-            <RequirePermission module="loans" action="view" checkModule={false} lang={lang}>
-              <CalculatorView lang={lang} />
-            </RequirePermission>
-          )}
-          {activeTab === 'reports' && (
-            <RequirePermission module="reports" action="view" lang={lang}>
-              <ReportsView lang={lang} refreshKey={refreshKey} />
-            </RequirePermission>
-          )}
-          {activeTab === 'platform_dashboard' && effectiveRole === 'super_admin' && !isManagingTenant && (
-            <PlatformDashboardView
-              lang={lang}
-              onNavigateOrganizations={() => setActiveTab('organizations')}
-              onOpenCreateOrganization={() => {
-                setOpenCreateOrgTick((n) => n + 1);
-                setActiveTab('organizations');
-              }}
-            />
-          )}
-          {activeTab === 'organizations' && effectiveRole === 'super_admin' && !isManagingTenant && (
-            <OrganizationsView
-              lang={lang}
-              openCreateTrigger={openCreateOrgTick}
-              onEnterWorkspace={() => setActiveTab('dashboard')}
-            />
-          )}
-          {activeTab === 'branches' && (
-            <RequirePermission module="dashboard" action="view" checkModule={false} lang={lang}>
-              <WorkspaceSettingsView lang={lang} section="branches" />
-            </RequirePermission>
-          )}
-          {activeTab === 'audit' && (
-            <RequirePermission module="audit" action="view" checkModule={effectiveRole !== 'super_admin'} lang={lang}>
-              <AuditLogsView lang={lang} />
-            </RequirePermission>
-          )}
-          {activeTab === 'settings' && (
-            effectiveRole === 'super_admin' && !isManagingTenant ? (
-              <PlatformSystemSettingsView lang={lang} dbEngine={dbEngine} />
-            ) : (
-              <RequirePermission module="settings" action="view" lang={lang}>
-                <WorkspaceSettingsView lang={lang} section="settings" />
+          <PageTransition pageKey={activeTab} direction={navDirection}>
+            {activeTab === 'dashboard' && (
+              <RequirePermission module="dashboard" action="view" lang={lang}>
+                <DashboardView
+                  data={dashboardData}
+                  lang={lang}
+                  onNavigate={setActiveTab}
+                  onOpenQuickReminder={handleOpenQuickReminder}
+                  onOpenCreateLoan={() => setShowCreateLoan(true)}
+                  onOpenRecordPayment={() => handleOpenRecordPayment(null)}
+                  onOpenAddCustomer={() => setShowAddCustomer(true)}
+                />
               </RequirePermission>
-            )
-          )}
+            )}
+            {activeTab === 'loans' && (
+              <RequirePermission module="loans" action="view" lang={lang}>
+                <LoansView
+                  lang={lang}
+                  refreshKey={refreshKey}
+                  onOpenCreateLoan={() => setShowCreateLoan(true)}
+                  onOpenRecordPayment={handleOpenRecordPayment}
+                  onOpenQuickReminder={handleOpenQuickReminder}
+                />
+              </RequirePermission>
+            )}
+            {activeTab === 'customers' && (
+              <RequirePermission module="customers" action="view" lang={lang}>
+                <CustomersView
+                  lang={lang}
+                  refreshKey={refreshKey}
+                  onOpenAddCustomer={() => setShowAddCustomer(true)}
+                />
+              </RequirePermission>
+            )}
+            {activeTab === 'payments' && (
+              <RequirePermission module="payments" action="view" lang={lang}>
+                <PaymentsView
+                  lang={lang}
+                  refreshKey={refreshKey}
+                  onOpenRecordPayment={() => handleOpenRecordPayment(null)}
+                  onDataChanged={triggerRefresh}
+                />
+              </RequirePermission>
+            )}
+            {activeTab === 'cashbook' && (
+              <RequirePermission module="payments" action="view" lang={lang}>
+                <CashbookView
+                  lang={lang}
+                  refreshKey={refreshKey}
+                  onDataChanged={triggerRefresh}
+                />
+              </RequirePermission>
+            )}
+            {activeTab === 'communications' && (
+              <RequirePermission module="communications" action="view" lang={lang}>
+                <CommHubView
+                  lang={lang}
+                  preselectedLoanId={commLoanId}
+                  preselectedTone={commTone}
+                  refreshKey={refreshKey}
+                  onDataChanged={triggerRefresh}
+                />
+              </RequirePermission>
+            )}
+            {activeTab === 'calculator' && (
+              <RequirePermission module="loans" action="view" checkModule={false} lang={lang}>
+                <CalculatorView lang={lang} />
+              </RequirePermission>
+            )}
+            {activeTab === 'reports' && (
+              <RequirePermission module="reports" action="view" lang={lang}>
+                <ReportsView lang={lang} refreshKey={refreshKey} />
+              </RequirePermission>
+            )}
+            {activeTab === 'platform_dashboard' && effectiveRole === 'super_admin' && !isManagingTenant && (
+              <PlatformDashboardView
+                lang={lang}
+                onNavigateOrganizations={() => setActiveTab('organizations')}
+                onOpenCreateOrganization={() => {
+                  setOpenCreateOrgTick((n) => n + 1);
+                  setActiveTab('organizations');
+                }}
+              />
+            )}
+            {activeTab === 'organizations' && effectiveRole === 'super_admin' && !isManagingTenant && (
+              <OrganizationsView
+                lang={lang}
+                openCreateTrigger={openCreateOrgTick}
+                onEnterWorkspace={() => setActiveTab('dashboard')}
+              />
+            )}
+            {activeTab === 'branches' && (
+              <RequirePermission module="dashboard" action="view" checkModule={false} lang={lang}>
+                <WorkspaceSettingsView lang={lang} section="branches" />
+              </RequirePermission>
+            )}
+            {activeTab === 'audit' && (
+              <RequirePermission module="audit" action="view" checkModule={effectiveRole !== 'super_admin'} lang={lang}>
+                <AuditLogsView lang={lang} />
+              </RequirePermission>
+            )}
+            {activeTab === 'settings' && (
+              effectiveRole === 'super_admin' && !isManagingTenant ? (
+                <PlatformSystemSettingsView lang={lang} dbEngine={dbEngine} />
+              ) : (
+                <RequirePermission module="settings" action="view" lang={lang}>
+                  <WorkspaceSettingsView lang={lang} section="settings" />
+                </RequirePermission>
+              )
+            )}
+          </PageTransition>
         </main>
       </div>
 

@@ -1,5 +1,10 @@
-import React from 'react';
-import { ChevronLeft, ChevronRight, Inbox } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { m } from 'motion/react';
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown, Inbox } from 'lucide-react';
+import { springs } from '../motion/config';
+import AnimatedNumber from '../motion/AnimatedNumber';
+
+export { AnimatedNumber };
 
 /* ============================================================================
    FinancePro — Shared UI primitives
@@ -107,15 +112,148 @@ export function EmptyState({ icon: Icon = Inbox, title, hint, children }) {
   );
 }
 
-/* ---------- Segmented control ---------- */
-export function SegmentedControl({ options, value, onChange, size = '' }) {
+/* ---------- Accessible sortable table header ---------- */
+export function SortableHeader({ label, column, sort, onSort, alignRight = false, style, className = '' }) {
+  const active = sort?.key === column;
+  const direction = active ? sort.dir : null;
+  const Icon = !active ? ChevronsUpDown : direction === 'asc' ? ArrowUp : ArrowDown;
   return (
-    <div className="segmented">
+    <th
+      scope="col"
+      aria-sort={active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+      className={`${alignRight ? 'num-right' : ''} ${className}`.trim()}
+      style={style}
+    >
+      <button
+        type="button"
+        className="sort-btn"
+        onClick={() => onSort(column)}
+        style={alignRight ? { justifyContent: 'flex-end' } : undefined}
+        title={`Sort by ${label}`}
+      >
+        {label}
+        <Icon size={13} aria-hidden="true" />
+      </button>
+    </th>
+  );
+}
+
+/* ---------- Animated monetary displays (aggregate values only) ---------- */
+export function AnimatedMoney({
+  amount,
+  tone,
+  status,
+  decimals = false,
+  className = '',
+  animateOnMount = false,
+}) {
+  const num = Number(amount || 0);
+  const resolvedTone = getMoneyTone({ amount: num, tone, status });
+  const toneClass = resolvedTone === 'default' ? '' : `money-${resolvedTone}`;
+  const format = (v) =>
+    Number(v).toLocaleString('en-IN', {
+      minimumFractionDigits: decimals ? 2 : 0,
+      maximumFractionDigits: decimals ? 2 : 0,
+    });
+  return (
+    <AnimatedNumber
+      value={num}
+      prefix="₹"
+      format={format}
+      animateOnMount={animateOnMount}
+      className={`${toneClass} ${className}`.trim()}
+    />
+  );
+}
+
+export function AnimatedINR({ amount, className = '', animateOnMount = false, decimals = false }) {
+  const format = (v) =>
+    Number(v).toLocaleString('en-IN', {
+      minimumFractionDigits: decimals ? 2 : 0,
+      maximumFractionDigits: decimals ? 2 : 0,
+    });
+  return (
+    <AnimatedNumber
+      value={Number(amount || 0)}
+      prefix="₹"
+      format={format}
+      animateOnMount={animateOnMount}
+      className={className}
+    />
+  );
+}
+
+/* ---------- Segmented control with a measured sliding indicator ---------- */
+export function SegmentedControl({ options = [], value, onChange, size = '', ariaLabel = 'View options' }) {
+  const trackRef = useRef(null);
+  const buttonRefs = useRef(new Map());
+  const [indicator, setIndicator] = useState({ x: 0, width: 0, ready: false });
+
+  const measure = React.useCallback(() => {
+    const track = trackRef.current;
+    const active = buttonRefs.current.get(value);
+    if (!track || !active) return;
+    const trackRect = track.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    const next = {
+      x: activeRect.left - trackRect.left,
+      width: activeRect.width,
+      ready: true,
+    };
+    setIndicator((prev) =>
+      Math.abs(prev.x - next.x) < 0.25 && Math.abs(prev.width - next.width) < 0.25 && prev.ready === next.ready
+        ? prev
+        : next
+    );
+  }, [value]);
+
+  useLayoutEffect(() => {
+    measure();
+  }, [measure, options.length]);
+
+  useEffect(() => {
+    const track = trackRef.current;
+    const active = buttonRefs.current.get(value);
+    if (!track || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(track);
+    if (active) observer.observe(active);
+    if (document.fonts?.ready) document.fonts.ready.then(measure).catch(() => {});
+    return () => observer.disconnect();
+  }, [measure, value]);
+
+  useEffect(() => {
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [measure]);
+
+  return (
+    <div
+      ref={trackRef}
+      className={`segmented segmented-animated ${size}`.trim()}
+      role="group"
+      aria-label={ariaLabel}
+    >
+      {indicator.ready && (
+        <m.span
+          aria-hidden="true"
+          className="segmented-indicator"
+          initial={false}
+          animate={{ x: indicator.x, width: indicator.width }}
+          transition={springs.indicator}
+          style={{ left: 0, top: 3, bottom: 3 }}
+        />
+      )}
       {options.map((opt) => (
         <button
           key={opt.value}
+          ref={(node) => {
+            if (node) buttonRefs.current.set(opt.value, node);
+            else buttonRefs.current.delete(opt.value);
+          }}
           type="button"
           className={`segmented-btn ${value === opt.value ? 'active' : ''}`}
+          aria-pressed={value === opt.value}
           onClick={() => onChange(opt.value)}
         >
           {opt.label}

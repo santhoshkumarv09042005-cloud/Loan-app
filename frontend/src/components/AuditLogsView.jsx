@@ -2,9 +2,18 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Search, RefreshCw, AlertTriangle, Inbox, ArrowRight, Shield } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { Pagination, EmptyState, Skeleton } from './ui';
+import { Pagination, EmptyState, Skeleton, SortableHeader } from './ui';
+import useFlipList from '../motion/useFlipList';
+import { nextSort, sortRows } from '../hooks/useSortableData';
 
 const PAGE_SIZE = 15;
+const SORT_ACCESSORS = {
+  created_at: (l) => new Date(l.created_at).getTime() || 0,
+  actor_name: (l) => l.actor_name || '',
+  action: (l) => l.action || '',
+  resource_type: (l) => l.resource_type || '',
+  reason: (l) => l.reason || '',
+};
 
 function formatRoleLabel(role = '') {
   const r = String(role || '').toLowerCase();
@@ -79,6 +88,7 @@ export default function AuditLogsView({ lang = 'en' }) {
   const [actionFilter, setActionFilter] = useState('');
   const [resourceFilter, setResourceFilter] = useState('all');
   const [page, setPage] = useState(1);
+  const [sort, setSort] = useState({ key: null, dir: 'desc' });
 
   const canManageSupportSessions =
     Boolean(organization?.id) &&
@@ -144,8 +154,16 @@ export default function AuditLogsView({ lang = 'en' }) {
     });
   }, [logs, actionFilter, resourceFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const sorted = useMemo(() => sortRows(filtered, sort, SORT_ACCESSORS), [filtered, sort]);
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  const paged = sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const { capture, register } = useFlipList(paged, (log) => log.id);
+
+  function handleSort(column) {
+    capture();
+    setSort((prev) => nextSort(prev, column, column === 'created_at' ? 'desc' : 'asc'));
+    setPage(1);
+  }
 
   return (
     <div className="stack stack-gap-4">
@@ -261,12 +279,12 @@ export default function AuditLogsView({ lang = 'en' }) {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>{lang === 'ta' ? 'நேரம்' : 'Timestamp'}</th>
-                    <th style={{ padding: '12px 16px', minWidth: 180 }}>{lang === 'ta' ? 'பயனர்' : 'Who'}</th>
-                    <th style={{ padding: '12px 16px', minWidth: 170 }}>{lang === 'ta' ? 'செயல்' : 'Action'}</th>
-                    <th style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>{lang === 'ta' ? 'இலக்கு' : 'Target'}</th>
+                    <SortableHeader label={lang === 'ta' ? 'நேரம்' : 'Timestamp'} column="created_at" sort={sort} onSort={handleSort} style={{ padding: '12px 16px', whiteSpace: 'nowrap' }} />
+                    <SortableHeader label={lang === 'ta' ? 'பயனர்' : 'Who'} column="actor_name" sort={sort} onSort={handleSort} style={{ padding: '12px 16px', minWidth: 180 }} />
+                    <SortableHeader label={lang === 'ta' ? 'செயல்' : 'Action'} column="action" sort={sort} onSort={handleSort} style={{ padding: '12px 16px', minWidth: 170 }} />
+                    <SortableHeader label={lang === 'ta' ? 'இலக்கு' : 'Target'} column="resource_type" sort={sort} onSort={handleSort} style={{ padding: '12px 16px', whiteSpace: 'nowrap' }} />
                     <th style={{ padding: '12px 16px', minWidth: 140 }}>{lang === 'ta' ? 'மாற்றங்கள்' : 'What Changed'}</th>
-                    <th style={{ padding: '12px 16px', minWidth: 200, maxWidth: 280 }}>{lang === 'ta' ? 'காரணம்' : 'Reason'}</th>
+                    <SortableHeader label={lang === 'ta' ? 'காரணம்' : 'Reason'} column="reason" sort={sort} onSort={handleSort} style={{ padding: '12px 16px', minWidth: 200, maxWidth: 280 }} />
                   </tr>
                 </thead>
                 <tbody>
@@ -276,7 +294,7 @@ export default function AuditLogsView({ lang = 'en' }) {
                     const roleText = log.actor_role ? formatRoleLabel(log.actor_role) : null;
                     const showRawCode = meta.raw && meta.label.toLowerCase() !== meta.raw.toLowerCase();
                     return (
-                      <tr key={log.id}>
+                      <tr key={log.id} ref={(node) => register(log.id, node)} className="flip-row">
                         <td className="text-sm tabular" style={{ padding: '14px 16px', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
                           {new Date(log.created_at).toLocaleString('en-IN', {
                             dateStyle: 'short',
@@ -415,7 +433,7 @@ export default function AuditLogsView({ lang = 'en' }) {
           <Pagination
             page={page}
             totalPages={totalPages}
-            total={filtered.length}
+            total={sorted.length}
             pageSize={PAGE_SIZE}
             onPageChange={setPage}
           />

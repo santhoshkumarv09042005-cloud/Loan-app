@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { AnimatePresence, m } from 'motion/react';
 import {
   Settings,
   ShieldCheck,
@@ -21,6 +22,10 @@ import { apiFetch } from '../api/client';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { formatINR } from '../i18n/translations';
 import ReasonModal from './ReasonModal';
+import { useToast } from '../context/ToastContext';
+import { toUndoError } from '../utils/undoErrors';
+import { springs } from '../motion/config';
+import ModalPortal from './ModalPortal';
 
 const OPERATING_MODES = [
   { id: 'solo', enTitle: 'Solo Lender', taTitle: 'தனிநபர் கடன் வழங்குநர்' },
@@ -52,6 +57,7 @@ const ALL_MODULES = [
 export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) {
   const { user, organization, operatingMode, enabledModules, recordScope, approvalLimit, can, isReadOnlyMode, refreshWorkspace } =
     useWorkspace();
+  const { pushToast } = useToast();
   const canWrite = !isReadOnlyMode;
 
   const isSuperAdminUser =
@@ -354,16 +360,48 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
     try {
       const { mode, user: target } = reasonModalState;
       if (mode === 'delete') {
-        await apiFetch(`/users/${target.id}`, {
+        const result = await apiFetch(`/users/${target.id}`, {
           method: 'DELETE',
           body: JSON.stringify({ reason }),
         });
-      } else {
-        await apiFetch(`/users/${target.id}/status`, {
-          method: 'PATCH',
-          body: JSON.stringify({ is_active: mode === 'reactivate', reason }),
-        });
+        setReasonModalState(null);
+        setStaffUsers((prev) => prev.filter((u) => u.id !== target.id));
+        if (result?.undo?.token) {
+          pushToast({
+            id: `undo-user-${target.id}`,
+            tone: 'info',
+            duration: 15000,
+            title: lang === 'ta' ? 'பணியாளர் நீக்கப்பட்டார்' : 'Staff account deleted',
+            message: `${target.name} (${target.email})`,
+            busyLabel: lang === 'ta' ? 'மீட்டெடுக்கிறது…' : 'Restoring…',
+            action: {
+              label: lang === 'ta' ? 'செயல்தவிர்' : 'Undo',
+              onClick: async () => {
+                try {
+                  await apiFetch(`/users/${target.id}/restore`, {
+                    method: 'POST',
+                    body: JSON.stringify({ undoToken: result.undo.token }),
+                  });
+                } catch (err) {
+                  throw toUndoError(lang, err);
+                }
+                await loadStaffDirectory();
+                pushToast({
+                  tone: 'success',
+                  title: lang === 'ta' ? 'பணியாளர் மீட்டெடுக்கப்பட்டார்' : 'Staff account restored',
+                  message: target.name,
+                  duration: 3200,
+                });
+              },
+            },
+          });
+        }
+        return;
       }
+      await apiFetch(`/users/${target.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: mode === 'reactivate', reason }),
+      });
       setReasonModalState(null);
       await loadStaffDirectory();
     } catch (err) {
@@ -841,13 +879,21 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
                     </tr>
                   </thead>
                   <tbody>
+                    <AnimatePresence initial={false}>
                     {staffUsers.map((u) => {
                       const isSelf = u.id === user?.id;
                       const isTargetSuperAdmin = ['super_admin', 'platform_super_admin'].includes(u.role_slug || u.role);
                       const canManageTarget = isSuperAdminUser || !isTargetSuperAdmin;
                       const active = u.is_active !== false;
                       return (
-                        <tr key={u.id}>
+                        <m.tr
+                          key={u.id}
+                          layout
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0, x: -10 }}
+                          transition={springs.list}
+                        >
                           <td>
                             <div className="cell-strong">{u.name}</div>
                             <div className="cell-sub">{u.email}</div>
@@ -934,9 +980,10 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
                               )}
                             </td>
                           )}
-                        </tr>
+                        </m.tr>
                       );
                     })}
+                    </AnimatePresence>
                   </tbody>
                 </table>
               </div>
@@ -947,6 +994,7 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
 
       {/* Super Admin: Create Organization & Business Admin Modal */}
       {showCreateOrg && isSuperAdminUser && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setShowCreateOrg(false)}>
           <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -1086,10 +1134,12 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Super Admin: Edit Org Mode & Modules Modal */}
       {editOrgTarget && isSuperAdminUser && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setEditOrgTarget(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
             <div className="modal-header">
@@ -1154,10 +1204,12 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Edit Staff Modal */}
       {editTargetUser && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setEditTargetUser(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
             <div className="modal-header">
@@ -1242,6 +1294,7 @@ export default function WorkspaceSettingsView({ lang = 'en', section = 'all' }) 
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {reasonModalState && (

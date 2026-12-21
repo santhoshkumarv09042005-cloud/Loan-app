@@ -4,6 +4,7 @@ import { apiFetch } from '../api/client';
 import { translations } from '../i18n/translations';
 import { useWorkspace, canPerformWrite } from '../context/WorkspaceContext';
 import { EmptyState, Skeleton, Money } from './ui';
+import ModalPortal from './ModalPortal';
 
 const VERIFY_ROLES = new Set(['business_owner', 'branch_manager', 'super_admin', 'platform_super_admin']);
 
@@ -417,6 +418,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
 
       {/* Submit Handover Modal */}
       {showModal && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => !submitting && setShowModal(false)} role="dialog" aria-modal="true">
           <div className="modal modal-sm" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -497,6 +499,7 @@ export default function CashbookView({ lang, refreshKey, onDataChanged }) {
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

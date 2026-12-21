@@ -17,9 +17,13 @@ import {
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { SegmentedControl, Pagination, EmptyState, Skeleton, Money } from './ui';
+import { SegmentedControl, Pagination, EmptyState, Skeleton, Money, AnimatedMoney } from './ui';
+import ModalPortal from './ModalPortal';
+import DirectionalPanel from '../motion/DirectionalPanel';
+import useDirectionalTabs from '../hooks/useDirectionalTabs';
 
 const PAGE_SIZE = 8;
+const DETAIL_TAB_ORDER = ['schedule', 'payments', 'comms'];
 
 export default function LoansView({
   lang,
@@ -52,7 +56,7 @@ export default function LoansView({
   const [selectedLoanDetail, setSelectedLoanDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const [detailTab, setDetailTab] = useState('schedule');
+  const [detailTab, setDetailTab, detailTabDirection] = useDirectionalTabs('schedule', DETAIL_TAB_ORDER);
   const [page, setPage] = useState(1);
 
   useEffect(() => {
@@ -434,7 +438,7 @@ export default function LoansView({
               <div className="grid-12">
                 <div className="col-4 stat-tile">
                   <div className="stat-tile-label">{lang === 'ta' ? 'அசல் நிலுவை' : 'Principal Outstanding'}</div>
-                  <Money
+                  <AnimatedMoney
                     amount={selectedLoanDetail.loan.principal_outstanding}
                     status={selectedLoanDetail.loan.status}
                     className="stat-tile-value"
@@ -445,7 +449,7 @@ export default function LoansView({
                 </div>
                 <div className="col-4 stat-tile">
                   <div className="stat-tile-label">{lang === 'ta' ? 'வட்டி நிலுவை' : 'Interest Outstanding'}</div>
-                  <Money
+                  <AnimatedMoney
                     amount={selectedLoanDetail.loan.interest_outstanding}
                     status={selectedLoanDetail.loan.status}
                     className="stat-tile-value"
@@ -457,7 +461,7 @@ export default function LoansView({
                 </div>
                 <div className="col-4 stat-tile">
                   <div className="stat-tile-label">{lang === 'ta' ? 'மொத்த நிலுவை' : 'Total Outstanding'}</div>
-                  <Money
+                  <AnimatedMoney
                     amount={selectedLoanDetail.loan.total_outstanding}
                     status={selectedLoanDetail.loan.status}
                     className="stat-tile-value"
@@ -473,6 +477,7 @@ export default function LoansView({
                 <SegmentedControl options={detailTabOptions} value={detailTab} onChange={setDetailTab} />
               </div>
 
+              <DirectionalPanel panelKey={detailTab} direction={detailTabDirection}>
               {detailTab === 'schedule' && (
                 <div
                   className="table-wrap"
@@ -564,6 +569,7 @@ export default function LoansView({
                   )}
                 </div>
               )}
+              </DirectionalPanel>
             </div>
           )}
         </div>
@@ -571,6 +577,7 @@ export default function LoansView({
 
       {/* Edit Loan / Notes Modal */}
       {editLoanModal && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setEditLoanModal(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
             {(() => {
@@ -679,6 +686,7 @@ export default function LoansView({
             })()}
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

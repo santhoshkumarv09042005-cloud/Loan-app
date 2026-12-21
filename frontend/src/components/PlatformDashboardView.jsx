@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { Skeleton, EmptyState } from './ui';
+import ExpandingActionButton from '../motion/ExpandingActionButton';
+import AnimatedNumber from '../motion/AnimatedNumber';
 
 export default function PlatformDashboardView({
   lang = 'en',
@@ -79,41 +81,42 @@ export default function PlatformDashboardView({
           <button type="button" className="btn btn-secondary" onClick={onNavigateOrganizations}>
             {lang === 'ta' ? 'அனைத்து நிறுவனங்களும்' : 'View All Organizations'} <ArrowRight size={15} />
           </button>
-          <button type="button" className="btn btn-primary" onClick={onOpenCreateOrganization}>
-            <Plus size={15} />
-            {lang === 'ta' ? 'புதிய நிறுவனம் உருவாக்கு' : 'Create Organization & Business Admin'}
-          </button>
+          <ExpandingActionButton
+            icon={Plus}
+            label={lang === 'ta' ? 'புதிய நிறுவனம் உருவாக்கு' : 'Create Organization & Business Admin'}
+            onClick={onOpenCreateOrganization}
+          />
         </div>
       </div>
 
       {/* Top 4 Platform KPI Cards */}
-      <div className="col-3 stat-tile">
+      <div className="col-3 stat-tile" data-spotlight>
         <span className="stat-tile-label">
           <Building2 size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
           {lang === 'ta' ? 'நிறுவனங்கள்' : 'Organizations'}
         </span>
-        <span className="stat-tile-value">{totals.organizations_count}</span>
+        <AnimatedNumber className="stat-tile-value" value={totals.organizations_count} format={(v) => Math.round(v).toLocaleString('en-IN')} />
       </div>
-      <div className="col-3 stat-tile">
+      <div className="col-3 stat-tile" data-spotlight>
         <span className="stat-tile-label">
           <UserCheck size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
           {lang === 'ta' ? 'மொத்த பணியாளர்கள்' : 'Total Staff'}
         </span>
-        <span className="stat-tile-value">{totals.staff_count}</span>
+        <AnimatedNumber className="stat-tile-value" value={totals.staff_count} format={(v) => Math.round(v).toLocaleString('en-IN')} />
       </div>
-      <div className="col-3 stat-tile">
+      <div className="col-3 stat-tile" data-spotlight>
         <span className="stat-tile-label">
           <Users size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
           {lang === 'ta' ? 'மொத்த வாடிக்கையாளர்கள்' : 'Total Customers'}
         </span>
-        <span className="stat-tile-value">{totals.customers_count}</span>
+        <AnimatedNumber className="stat-tile-value" value={totals.customers_count} format={(v) => Math.round(v).toLocaleString('en-IN')} />
       </div>
-      <div className="col-3 stat-tile">
+      <div className="col-3 stat-tile" data-spotlight>
         <span className="stat-tile-label">
           <FileSpreadsheet size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
           {lang === 'ta' ? 'செயலில் கடன்கள்' : 'Active Loans'}
         </span>
-        <span className="stat-tile-value">{totals.active_loans_count}</span>
+        <AnimatedNumber className="stat-tile-value" value={totals.active_loans_count} format={(v) => Math.round(v).toLocaleString('en-IN')} />
       </div>
 
       {/* Mode Breakdown & Active vs Suspended Summary */}

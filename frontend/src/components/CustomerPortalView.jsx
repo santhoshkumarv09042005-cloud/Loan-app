@@ -13,7 +13,12 @@ import {
 } from 'lucide-react';
 import { ThemeToggle } from '../context/ThemeContext';
 import { formatINR } from '../i18n/translations';
-import { Money, EmptyState, Skeleton } from './ui';
+import { Money, AnimatedMoney, AnimatedNumber, EmptyState, Skeleton } from './ui';
+import MorphMenuButton from '../motion/MorphMenuButton';
+import DirectionalPanel from '../motion/DirectionalPanel';
+import useDirectionalTabs from '../hooks/useDirectionalTabs';
+
+const PORTAL_TAB_ORDER = ['loans', 'payments', 'profile'];
 
 export default function CustomerPortalView({
   session,
@@ -30,7 +35,7 @@ export default function CustomerPortalView({
   const [portalData, setPortalData] = useState(null);
   const [loading, setLoading] = useState(!session?.mustChangePassword);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState('loans'); // 'loans' | 'payments' | 'profile'
+  const [tab, setTab, tabDirection] = useDirectionalTabs('loans', PORTAL_TAB_ORDER);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   async function fetchPortalData(token = session?.token) {
@@ -193,7 +198,7 @@ export default function CustomerPortalView({
       {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
 
       {/* Customer Portal Sidebar */}
-      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
+      <aside id="portal-sidebar" className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
           <div className="brand-mark">FP</div>
           <div className="brand-text">
@@ -246,14 +251,13 @@ export default function CustomerPortalView({
       <div className="main-area">
         <header className="topbar">
           <div className="topbar-left">
-            <button
-              type="button"
-              className="mobile-menu-btn"
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              aria-label="Toggle navigation"
-            >
-              <Menu size={19} strokeWidth={1.8} />
-            </button>
+            <MorphMenuButton
+              open={sidebarOpen}
+              onClick={() => setSidebarOpen((o) => !o)}
+              controlsId="portal-sidebar"
+              label={lang === 'ta' ? 'வழிசெலுத்தலைத் திற' : 'Open navigation'}
+              openLabel={lang === 'ta' ? 'வழிசெலுத்தலை மூடு' : 'Close navigation'}
+            />
             <div className="topbar-title tamil-text">{activeNavLabel}</div>
           </div>
           <div className="topbar-right">
@@ -296,20 +300,21 @@ export default function CustomerPortalView({
             <>
               {/* Summary KPI Tiles */}
               <div className="grid-12">
-                <div className="col-4 stat-tile">
+                <div className="col-4 stat-tile" data-spotlight>
                   <span className="stat-tile-label">{lang === 'ta' ? 'மொத்த நிலுவை' : 'Total Outstanding'}</span>
-                  <Money amount={summary.total_outstanding} tone="outstanding" className="stat-tile-value" />
+                  <AnimatedMoney amount={summary.total_outstanding} tone="outstanding" className="stat-tile-value" />
                 </div>
-                <div className="col-4 stat-tile">
+                <div className="col-4 stat-tile" data-spotlight>
                   <span className="stat-tile-label">{lang === 'ta' ? 'அசல் நிலுவை' : 'Principal Outstanding'}</span>
-                  <Money amount={summary.principal_outstanding} tone="outstanding" className="stat-tile-value" />
+                  <AnimatedMoney amount={summary.principal_outstanding} tone="outstanding" className="stat-tile-value" />
                 </div>
-                <div className="col-4 stat-tile">
+                <div className="col-4 stat-tile" data-spotlight>
                   <span className="stat-tile-label">{lang === 'ta' ? 'செயலில் உள்ள கடன்கள்' : 'Active Loans'}</span>
-                  <span className="stat-tile-value">{summary.active_loans}</span>
+                  <AnimatedNumber className="stat-tile-value" value={summary.active_loans} format={(v) => Math.round(v).toLocaleString('en-IN')} />
                 </div>
               </div>
 
+              <DirectionalPanel panelKey={tab} direction={tabDirection}>
               {tab === 'loans' && (
                 <div className="stack stack-gap-4">
                   {(portalData?.loans || []).length === 0 ? (
@@ -460,6 +465,7 @@ export default function CustomerPortalView({
                   </div>
                 </div>
               )}
+              </DirectionalPanel>
             </>
           )}
         </main>

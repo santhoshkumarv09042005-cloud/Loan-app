@@ -79,6 +79,7 @@ export default function AuthScreen({ onAuthenticated, onCustomerAuthenticated, l
       {/* Centered Login Card */}
       <div
         className="card"
+        data-spotlight
         style={{
           width: '100%',
           maxWidth: 380,
@@ -192,6 +193,7 @@ export default function AuthScreen({ onAuthenticated, onCustomerAuthenticated, l
           <button
             type="submit"
             className="btn btn-primary btn-block tamil-text"
+            data-magnetic
             style={{
               height: 44,
               borderRadius: 'var(--radius-full)',

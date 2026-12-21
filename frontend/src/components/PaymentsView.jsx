@@ -3,10 +3,24 @@ import { Receipt, Plus, Inbox, Download, RotateCcw, X, AlertCircle } from 'lucid
 import { apiFetch } from '../api/client';
 import { translations } from '../i18n/translations';
 import { useWorkspace, canPerformWrite } from '../context/WorkspaceContext';
-import { Pagination, EmptyState, Skeleton, SegmentedControl, Money } from './ui';
+import { Pagination, EmptyState, Skeleton, SegmentedControl, Money, AnimatedMoney, SortableHeader } from './ui';
 import { generatePaymentReceiptPDF } from '../utils/pdfReceipt';
+import ModalPortal from './ModalPortal';
+import useFlipList from '../motion/useFlipList';
+import { nextSort, sortRows } from '../hooks/useSortableData';
 
 const PAGE_SIZE = 10;
+const SORT_ACCESSORS = {
+  receipt_number: (p) => p.receipt_number,
+  loan_number: (p) => p.loan_number,
+  customer_name: (p) => p.customer_name,
+  payment_date: (p) => String(p.payment_date || ''),
+  payment_mode: (p) => p.payment_mode,
+  status: (p) => p.status,
+  principal: (p) => Number(p.allocation_principal ?? p.principal_component ?? 0),
+  interest: (p) => Number(p.allocation_interest ?? p.interest_component ?? 0),
+  amount: (p) => Number(p.amount ?? 0),
+};
 const REVERSE_ROLES = new Set(['business_owner', 'branch_manager', 'super_admin', 'platform_super_admin']);
 
 function computeRemainingBalance(p) {
@@ -24,6 +38,7 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState('all');
   const [page, setPage] = useState(1);
+  const [sort, setSort] = useState({ key: null, dir: 'asc' });
   const [localRefresh, setLocalRefresh] = useState(0);
 
   // Reverse modal state
@@ -67,8 +82,16 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
     [payments, mode]
   );
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const sorted = useMemo(() => sortRows(filtered, sort, SORT_ACCESSORS), [filtered, sort]);
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  const paged = sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const { capture, register } = useFlipList(paged, (p) => p.id);
+
+  function handleSort(column) {
+    capture();
+    setSort((prev) => nextSort(prev, column, column === 'payment_date' || column === 'amount' ? 'desc' : 'asc'));
+    setPage(1);
+  }
 
   // Only completed payments count toward collected totals
   const completedPayments = useMemo(
@@ -151,15 +174,15 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
       {/* Summary tiles */}
       <div className="col-4 stat-tile">
         <span className="stat-tile-label">{pt.totalCollected}</span>
-        <Money amount={totalCollected} tone="received" className="stat-tile-value" />
+        <AnimatedMoney amount={totalCollected} tone="received" className="stat-tile-value" />
       </div>
       <div className="col-4 stat-tile">
         <span className="stat-tile-label">{pt.principalComponent}</span>
-        <Money amount={totalPrincipal} tone="received" className="stat-tile-value" />
+        <AnimatedMoney amount={totalPrincipal} tone="received" className="stat-tile-value" />
       </div>
       <div className="col-4 stat-tile">
         <span className="stat-tile-label">{pt.interestComponent}</span>
-        <Money amount={totalInterest} tone="received" className="stat-tile-value" />
+        <AnimatedMoney amount={totalInterest} tone="received" className="stat-tile-value" />
       </div>
 
       <div className="col-12 card card-flush">
@@ -192,15 +215,15 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
           <table className="table">
             <thead>
               <tr>
-                <th>Receipt #</th>
-                <th>Loan #</th>
-                <th>{pt.borrowerCol}</th>
-                <th>{pt.dateCol}</th>
-                <th>{pt.modeCol}</th>
-                <th>{pt.statusCol}</th>
-                <th className="num-right">{pt.principal}</th>
-                <th className="num-right">{pt.interest}</th>
-                <th className="num-right">{pt.totalPaidCol}</th>
+                <SortableHeader label="Receipt #" column="receipt_number" sort={sort} onSort={handleSort} />
+                <SortableHeader label="Loan #" column="loan_number" sort={sort} onSort={handleSort} />
+                <SortableHeader label={pt.borrowerCol} column="customer_name" sort={sort} onSort={handleSort} />
+                <SortableHeader label={pt.dateCol} column="payment_date" sort={sort} onSort={handleSort} />
+                <SortableHeader label={pt.modeCol} column="payment_mode" sort={sort} onSort={handleSort} />
+                <SortableHeader label={pt.statusCol} column="status" sort={sort} onSort={handleSort} />
+                <SortableHeader label={pt.principal} column="principal" sort={sort} onSort={handleSort} alignRight />
+                <SortableHeader label={pt.interest} column="interest" sort={sort} onSort={handleSort} alignRight />
+                <SortableHeader label={pt.totalPaidCol} column="amount" sort={sort} onSort={handleSort} alignRight />
                 <th className="num-right">{pt.actionsCol}</th>
               </tr>
             </thead>
@@ -225,7 +248,7 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
                   const tone = isReversed ? 'muted' : 'received';
                   const strikeStyle = isReversed ? { textDecoration: 'line-through' } : undefined;
                   return (
-                    <tr key={p.id}>
+                    <tr key={p.id} ref={(node) => register(p.id, node)} className="flip-row">
                       <td className="cell-strong">
                         <span className="row row-gap-2">
                           <Receipt size={14} style={{ color: isReversed ? 'var(--text-muted)' : 'var(--primary)' }} />
@@ -376,7 +399,7 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
           <Pagination
             page={page}
             totalPages={totalPages}
-            total={filtered.length}
+            total={sorted.length}
             pageSize={PAGE_SIZE}
             onPageChange={setPage}
           />
@@ -385,6 +408,7 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
 
       {/* Reverse Payment Confirmation Modal */}
       {reverseTarget && (
+          <ModalPortal>
         <div
           className="modal-backdrop"
           onClick={() => !reversing && setReverseTarget(null)}
@@ -473,6 +497,7 @@ export default function PaymentsView({ lang, refreshKey, onOpenRecordPayment, on
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

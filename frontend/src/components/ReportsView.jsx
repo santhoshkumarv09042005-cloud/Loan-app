@@ -1,9 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Download, FileText, FileSpreadsheet, AlertTriangle, Inbox } from 'lucide-react';
 import { apiFetch, getToken, getActiveManagedOrg } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { DonutChart, BarChart, EmptyState, Skeleton, SegmentedControl, Money } from './ui';
+import { DonutChart, BarChart, EmptyState, Skeleton, SegmentedControl, Money, AnimatedMoney, AnimatedNumber, SortableHeader } from './ui';
+import DirectionalPanel from '../motion/DirectionalPanel';
+import useDirectionalTabs from '../hooks/useDirectionalTabs';
+import useFlipList from '../motion/useFlipList';
+import { nextSort, sortRows } from '../hooks/useSortableData';
 import { generateReportPDF } from '../utils/pdfReport';
 
 const STATUS_COLORS = {
@@ -12,6 +16,26 @@ const STATUS_COLORS = {
   closed: 'var(--text-muted)',
 };
 const MODE_COLORS = ['var(--primary)', 'var(--success)', 'var(--warning)', 'var(--info)', 'var(--danger)'];
+const TAB_ORDER = ['collections', 'overdue', 'portfolio'];
+const EMPTY_ROWS = [];
+const COLLECTION_SORT = {
+  receipt_number: (r) => r.receipt_number,
+  payment_date: (r) => String(r.payment_date || ''),
+  loan_number: (r) => r.loan_number,
+  customer_name: (r) => r.customer_name,
+  payment_mode: (r) => r.payment_mode,
+  status: (r) => r.status,
+  agent_name: (r) => r.agent_name || '',
+  amount: (r) => Number(r.amount || 0),
+};
+const OVERDUE_SORT = {
+  loan_number: (r) => r.loan_number,
+  customer_name: (r) => r.customer_name,
+  phone: (r) => r.phone || '',
+  agent_name: (r) => r.agent_name || '',
+  days_past_due: (r) => Number(r.days_past_due || 0),
+  overdue_amount: (r) => Number(r.overdue_amount || 0),
+};
 
 function downloadCsvWithBom(filename, headers, rows) {
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -30,7 +54,9 @@ export default function ReportsView({ lang, refreshKey }) {
   const t = translations[lang] || translations.en;
   const rt = t.reports;
 
-  const [tab, setTab] = useState('collections');
+  const [tab, setTab, tabDirection] = useDirectionalTabs('collections', TAB_ORDER);
+  const [collectionSort, setCollectionSort] = useState({ key: null, dir: 'asc' });
+  const [overdueSort, setOverdueSort] = useState({ key: null, dir: 'asc' });
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -318,6 +344,28 @@ export default function ReportsView({ lang, refreshKey }) {
     }
   }
 
+  const collectionRows = collectionsData?.rows || EMPTY_ROWS;
+  const overdueRows = overdueData?.rows || EMPTY_ROWS;
+  const sortedCollections = useMemo(
+    () => sortRows(collectionRows, collectionSort, COLLECTION_SORT),
+    [collectionRows, collectionSort]
+  );
+  const sortedOverdue = useMemo(
+    () => sortRows(overdueRows, overdueSort, OVERDUE_SORT),
+    [overdueRows, overdueSort]
+  );
+  const colFlip = useFlipList(sortedCollections, (r) => r.id);
+  const overdueFlip = useFlipList(sortedOverdue, (r) => r.loan_id);
+
+  function changeCollectionSort(column) {
+    colFlip.capture();
+    setCollectionSort((prev) => nextSort(prev, column, column === 'amount' || column === 'payment_date' ? 'desc' : 'asc'));
+  }
+  function changeOverdueSort(column) {
+    overdueFlip.capture();
+    setOverdueSort((prev) => nextSort(prev, column, column === 'overdue_amount' || column === 'days_past_due' ? 'desc' : 'asc'));
+  }
+
   const tabOptions = [
     { value: 'collections', label: rt.collectionsTab },
     { value: 'overdue', label: rt.overdueTab },
@@ -401,23 +449,30 @@ export default function ReportsView({ lang, refreshKey }) {
 
       {loading ? (
         <div className="col-12 card"><Skeleton height={220} /></div>
-      ) : tab === 'collections' && collectionsData ? (
+      ) : (
+        <DirectionalPanel
+          panelKey={tab}
+          direction={tabDirection}
+          className="col-12 grid-12"
+          innerClassName="col-12 grid-12"
+        >
+          {tab === 'collections' && collectionsData ? (
         <>
           <div className="col-3 stat-tile">
             <span className="stat-tile-label">{rt.totalCollected}</span>
-            <Money amount={collectionsData.summary.total_collected} tone="received" decimals className="stat-tile-value" />
+            <AnimatedMoney amount={collectionsData.summary.total_collected} tone="received" decimals className="stat-tile-value" />
           </div>
           <div className="col-3 stat-tile">
             <span className="stat-tile-label">{rt.cashMode}</span>
-            <Money amount={collectionsData.by_mode.cash} tone="received" decimals className="stat-tile-value" />
+            <AnimatedMoney amount={collectionsData.by_mode.cash} tone="received" decimals className="stat-tile-value" />
           </div>
           <div className="col-3 stat-tile">
             <span className="stat-tile-label">{rt.upiMode}</span>
-            <Money amount={collectionsData.by_mode.upi} tone="received" decimals className="stat-tile-value" />
+            <AnimatedMoney amount={collectionsData.by_mode.upi} tone="received" decimals className="stat-tile-value" />
           </div>
           <div className="col-3 stat-tile">
             <span className="stat-tile-label">{rt.totalReversed}</span>
-            <Money amount={collectionsData.summary.total_reversed} tone="muted" decimals className="stat-tile-value" />
+            <AnimatedMoney amount={collectionsData.summary.total_reversed} tone="muted" decimals className="stat-tile-value" />
           </div>
 
           <div className="col-12 card card-flush">
@@ -425,22 +480,22 @@ export default function ReportsView({ lang, refreshKey }) {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Receipt #</th>
-                    <th>{t.payments.dateCol}</th>
-                    <th>Loan #</th>
-                    <th>{t.payments.borrowerCol}</th>
-                    <th>{t.payments.modeLabel}</th>
-                    <th>{t.payments.statusCol}</th>
-                    <th>{t.cashbook.agent}</th>
-                    <th className="num-right">{t.payments.totalPaidCol}</th>
+                    <SortableHeader label="Receipt #" column="receipt_number" sort={collectionSort} onSort={changeCollectionSort} />
+                    <SortableHeader label={t.payments.dateCol} column="payment_date" sort={collectionSort} onSort={changeCollectionSort} />
+                    <SortableHeader label="Loan #" column="loan_number" sort={collectionSort} onSort={changeCollectionSort} />
+                    <SortableHeader label={t.payments.borrowerCol} column="customer_name" sort={collectionSort} onSort={changeCollectionSort} />
+                    <SortableHeader label={t.payments.modeLabel} column="payment_mode" sort={collectionSort} onSort={changeCollectionSort} />
+                    <SortableHeader label={t.payments.statusCol} column="status" sort={collectionSort} onSort={changeCollectionSort} />
+                    <SortableHeader label={t.cashbook.agent} column="agent_name" sort={collectionSort} onSort={changeCollectionSort} />
+                    <SortableHeader label={t.payments.totalPaidCol} column="amount" sort={collectionSort} onSort={changeCollectionSort} alignRight />
                   </tr>
                 </thead>
                 <tbody>
-                  {collectionsData.rows.length === 0 ? (
+                  {sortedCollections.length === 0 ? (
                     <tr><td colSpan={8}><EmptyState icon={Inbox} title={t.payments.noPayments} /></td></tr>
                   ) : (
-                    collectionsData.rows.map((r) => (
-                      <tr key={r.id}>
+                    sortedCollections.map((r) => (
+                      <tr key={r.id} ref={(node) => colFlip.register(r.id, node)} className="flip-row">
                         <td className="cell-strong">{r.receipt_number}</td>
                         <td className="tabular">{String(r.payment_date).slice(0, 10)}</td>
                         <td>{r.loan_number}</td>
@@ -466,7 +521,7 @@ export default function ReportsView({ lang, refreshKey }) {
             </div>
 
             <div className="mobile-only" style={{ padding: 12 }}>
-              {collectionsData.rows.map((r) => (
+              {sortedCollections.map((r) => (
                 <div key={r.id} className="audit-mobile-card" style={{ marginBottom: 10 }}>
                   <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
                     <span className="cell-strong">{r.receipt_number}</span>
@@ -482,11 +537,11 @@ export default function ReportsView({ lang, refreshKey }) {
         <>
           <div className="col-6 stat-tile">
             <span className="stat-tile-label">{rt.overdueLoans}</span>
-            <span className="stat-tile-value tabular">{overdueData.summary.overdue_loans_count}</span>
+            <AnimatedNumber className="stat-tile-value" value={overdueData.summary.overdue_loans_count} format={(v) => Math.round(v).toLocaleString('en-IN')} />
           </div>
           <div className="col-6 stat-tile">
             <span className="stat-tile-label">{rt.totalOverdue}</span>
-            <Money amount={overdueData.summary.total_overdue_amount} tone="overdue" decimals className="stat-tile-value" />
+            <AnimatedMoney amount={overdueData.summary.total_overdue_amount} tone="overdue" decimals className="stat-tile-value" />
           </div>
 
           <div className="col-12 card card-flush">
@@ -494,20 +549,20 @@ export default function ReportsView({ lang, refreshKey }) {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Loan #</th>
-                    <th>{t.payments.borrowerCol}</th>
-                    <th>Phone</th>
-                    <th>{t.cashbook.agent}</th>
-                    <th className="num-right">{rt.dpd}</th>
-                    <th className="num-right">{rt.totalOverdue}</th>
+                    <SortableHeader label="Loan #" column="loan_number" sort={overdueSort} onSort={changeOverdueSort} />
+                    <SortableHeader label={t.payments.borrowerCol} column="customer_name" sort={overdueSort} onSort={changeOverdueSort} />
+                    <SortableHeader label="Phone" column="phone" sort={overdueSort} onSort={changeOverdueSort} />
+                    <SortableHeader label={t.cashbook.agent} column="agent_name" sort={overdueSort} onSort={changeOverdueSort} />
+                    <SortableHeader label={rt.dpd} column="days_past_due" sort={overdueSort} onSort={changeOverdueSort} alignRight />
+                    <SortableHeader label={rt.totalOverdue} column="overdue_amount" sort={overdueSort} onSort={changeOverdueSort} alignRight />
                   </tr>
                 </thead>
                 <tbody>
-                  {overdueData.rows.length === 0 ? (
+                  {sortedOverdue.length === 0 ? (
                     <tr><td colSpan={6}><EmptyState icon={Inbox} title="No overdue accounts" /></td></tr>
                   ) : (
-                    overdueData.rows.map((r) => (
-                      <tr key={r.loan_id}>
+                    sortedOverdue.map((r) => (
+                      <tr key={r.loan_id} ref={(node) => overdueFlip.register(r.loan_id, node)} className="flip-row">
                         <td className="cell-strong">{r.loan_number}</td>
                         <td>
                           <div className="cell-strong">{r.customer_name}</div>
@@ -527,7 +582,7 @@ export default function ReportsView({ lang, refreshKey }) {
             </div>
 
             <div className="mobile-only" style={{ padding: 12 }}>
-              {overdueData.rows.map((r) => (
+              {sortedOverdue.map((r) => (
                 <div key={r.loan_id} className="audit-mobile-card" style={{ marginBottom: 10 }}>
                   <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
                     <span className="cell-strong">{r.loan_number}</span>
@@ -552,11 +607,11 @@ export default function ReportsView({ lang, refreshKey }) {
           </div>
           <div className="col-3 stat-tile">
             <span className="stat-tile-label">{rt.totalDisbursed}</span>
-            <Money amount={portfolioData.summary?.total_disbursed ?? 0} tone="outstanding" className="stat-tile-value" />
+            <AnimatedMoney amount={portfolioData.summary?.total_disbursed ?? 0} tone="outstanding" className="stat-tile-value" />
           </div>
           <div className="col-3 stat-tile">
             <span className="stat-tile-label">{rt.totalCollected}</span>
-            <Money amount={portfolioData.summary?.total_collected ?? 0} tone="received" className="stat-tile-value" />
+            <AnimatedMoney amount={portfolioData.summary?.total_collected ?? 0} tone="received" className="stat-tile-value" />
           </div>
           <div className="col-3 stat-tile">
             <span className="stat-tile-label">{rt.collectionEfficiency}</span>
@@ -565,15 +620,15 @@ export default function ReportsView({ lang, refreshKey }) {
 
           <div className="col-4 stat-tile">
             <span className="stat-tile-label">{rt.outstandingPrincipal}</span>
-            <Money amount={portfolioData.summary?.total_outstanding_principal ?? 0} tone="outstanding" decimals className="stat-tile-value" />
+            <AnimatedMoney amount={portfolioData.summary?.total_outstanding_principal ?? 0} tone="outstanding" decimals className="stat-tile-value" />
           </div>
           <div className="col-4 stat-tile">
             <span className="stat-tile-label">{rt.outstandingInterest}</span>
-            <Money amount={portfolioData.summary?.total_outstanding_interest ?? 0} tone="outstanding" decimals className="stat-tile-value" />
+            <AnimatedMoney amount={portfolioData.summary?.total_outstanding_interest ?? 0} tone="outstanding" decimals className="stat-tile-value" />
           </div>
           <div className="col-4 stat-tile">
             <span className="stat-tile-label">{rt.outstandingPenalty}</span>
-            <Money
+            <AnimatedMoney
               amount={portfolioData.summary?.total_outstanding_penalty ?? 0}
               tone={(portfolioData.summary?.total_outstanding_penalty ?? 0) > 0 ? 'overdue' : 'muted'}
               decimals
@@ -611,6 +666,8 @@ export default function ReportsView({ lang, refreshKey }) {
           </div>
         </>
       ) : null}
+        </DirectionalPanel>
+      )}
     </div>
   );
 }

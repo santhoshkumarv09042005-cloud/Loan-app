@@ -1,15 +1,23 @@
-import React, { useState, useEffect } from 'react';
-import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle, Pencil, UserX, UserCheck, KeyRound, Copy, Check } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { AnimatePresence, m } from 'motion/react';
+import { Search, UserPlus, ShieldCheck, ShieldAlert, Phone, MapPin, X, Users, Inbox, Trash2, AlertTriangle, Pencil, UserX, UserCheck, KeyRound, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Skeleton, EmptyState, ProgressBar, Money } from './ui';
 import ReasonModal from './ReasonModal';
+import { useToast } from '../context/ToastContext';
+import { springs } from '../motion/config';
+import { toUndoError } from '../utils/undoErrors';
+import ModalPortal from './ModalPortal';
 
 export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   const { can, user, isReadOnlyMode } = useWorkspace();
+  const { pushToast } = useToast();
   const t = translations[lang];
   const [customers, setCustomers] = useState([]);
+  const [expandedId, setExpandedId] = useState(null);
+  const fetchSeq = useRef(0);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState(null);
@@ -45,13 +53,15 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
     loadCustomers();
   }, [refreshKey]);
 
-  async function loadCustomers(q = search) {
-    setLoading(true);
+  async function loadCustomers(q = search, { silent = false } = {}) {
+    const seq = ++fetchSeq.current;
+    if (!silent) setLoading(true);
     try {
       const data = await apiFetch(`/customers${q ? `?search=${encodeURIComponent(q)}` : ''}`);
-      setCustomers(data);
+      // Ignore stale responses from earlier searches or an undo refresh.
+      if (seq === fetchSeq.current) setCustomers(data);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeq.current) setLoading(false);
     }
   }
 
@@ -143,11 +153,45 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
     try {
       const { mode, customer } = reasonAction;
       if (mode === 'delete') {
-        await apiFetch(`/customers/${customer.id}`, {
+        const result = await apiFetch(`/customers/${customer.id}`, {
           method: 'DELETE',
           body: JSON.stringify({ reason }),
         });
         if (detail?.customer?.id === customer.id) setDetail(null);
+        setReasonAction(null);
+        setExpandedId((id) => (id === customer.id ? null : id));
+        setCustomers((prev) => prev.filter((c) => c.id !== customer.id));
+        if (result?.undo?.token) {
+          pushToast({
+            id: `undo-customer-${customer.id}`,
+            tone: 'info',
+            duration: 15000,
+            title: lang === 'ta' ? 'வாடிக்கையாளர் நீக்கப்பட்டார்' : 'Customer deleted',
+            message: `${customer.full_name} (${customer.customer_code})`,
+            busyLabel: lang === 'ta' ? 'மீட்டெடுக்கிறது…' : 'Restoring…',
+            action: {
+              label: lang === 'ta' ? 'செயல்தவிர்' : 'Undo',
+              onClick: async () => {
+                try {
+                  await apiFetch(`/customers/${customer.id}/restore`, {
+                    method: 'POST',
+                    body: JSON.stringify({ undoToken: result.undo.token }),
+                  });
+                } catch (err) {
+                  throw toUndoError(lang, err);
+                }
+                await loadCustomers(search, { silent: true });
+                pushToast({
+                  tone: 'success',
+                  title: lang === 'ta' ? 'மீட்டெடுக்கப்பட்டது' : 'Customer restored',
+                  message: customer.full_name,
+                  duration: 3200,
+                });
+              },
+            },
+          });
+        }
+        return;
       } else if (mode === 'portal_disable' || mode === 'portal_enable') {
         await apiFetch(`/customers/${customer.id}/portal-access/status`, {
           method: 'PATCH',
@@ -175,7 +219,7 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
   }
 
   return (
-    <div className="grid-12">
+    <div className="grid-12 customer-grid">
       <div className="col-12 card card-flush">
         <div className="table-toolbar">
           <form
@@ -228,79 +272,127 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
           <EmptyState icon={Inbox} title={lang === 'ta' ? 'வாடிக்கையாளர்கள் இல்லை' : 'No customers found'} />
         </div>
       ) : (
-        customers.map((c) => (
-          <div key={c.id} className="col-4 card card-interactive" onClick={() => openDetail(c.id)}>
-            <div className="row row-between" style={{ alignItems: 'flex-start', marginBottom: 12 }}>
-              <div>
-                <div className="text-lg font-semibold">{c.full_name}</div>
-                {c.tamil_name && (
-                  <div className="muted tamil-text text-sm">{c.tamil_name}</div>
-                )}
-              </div>
-              {(() => {
-                const kycStatus = c.kyc_status || (c.kyc_verified ? 'verified' : 'pending');
-                if (kycStatus === 'verified') {
-                  return (
-                    <span className="badge badge-paid">
-                      <ShieldCheck size={12} />
-                      {lang === 'ta' ? 'KYC சரி' : 'KYC Verified'}
-                    </span>
-                  );
-                }
-                if (kycStatus === 'rejected') {
-                  return (
-                    <span className="badge badge-overdue">
-                      <ShieldAlert size={12} />
-                      {lang === 'ta' ? 'KYC நிராகரிப்பு' : 'KYC Rejected'}
-                    </span>
-                  );
-                }
-                return (
-                  <span className="badge badge-warning">
-                    <ShieldAlert size={12} />
-                    {lang === 'ta' ? 'KYC நிலுவை' : 'KYC Pending'}
-                  </span>
-                );
-              })()}
-            </div>
+        <AnimatePresence initial={false} mode="popLayout">
+          {customers.map((c) => {
+            const expanded = expandedId === c.id;
+            const kycStatus = c.kyc_status || (c.kyc_verified ? 'verified' : 'pending');
+            return (
+              <m.article
+                key={c.id}
+                layout
+                initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.94 }}
+                transition={springs.card}
+                className="col-4 card customer-card"
+              >
+                <button
+                  type="button"
+                  className="customer-card-main"
+                  onClick={() => openDetail(c.id)}
+                  aria-label={`${lang === 'ta' ? 'வாடிக்கையாளர் விவரங்கள்' : 'View customer details'}: ${c.full_name}`}
+                >
+                  <div className="row row-between" style={{ alignItems: 'flex-start', marginBottom: 12 }}>
+                    <div>
+                      <div className="text-lg font-semibold">{c.full_name}</div>
+                      {c.tamil_name && (
+                        <div className="muted tamil-text text-sm">{c.tamil_name}</div>
+                      )}
+                    </div>
+                    {kycStatus === 'verified' ? (
+                      <span className="badge badge-paid">
+                        <ShieldCheck size={12} />
+                        {lang === 'ta' ? 'KYC சரி' : 'KYC Verified'}
+                      </span>
+                    ) : kycStatus === 'rejected' ? (
+                      <span className="badge badge-overdue">
+                        <ShieldAlert size={12} />
+                        {lang === 'ta' ? 'KYC நிராகரிப்பு' : 'KYC Rejected'}
+                      </span>
+                    ) : (
+                      <span className="badge badge-warning">
+                        <ShieldAlert size={12} />
+                        {lang === 'ta' ? 'KYC நிலுவை' : 'KYC Pending'}
+                      </span>
+                    )}
+                  </div>
 
-            <div className="row row-gap-3 text-sm muted" style={{ marginBottom: 14 }}>
-              <span className="row row-gap-2"><Phone size={12} /> {c.phone}</span>
-              <span className="row row-gap-2"><MapPin size={12} /> {c.city}</span>
-            </div>
+                  <div className="row row-gap-3 text-sm muted" style={{ marginBottom: 14 }}>
+                    <span className="row row-gap-2"><Phone size={12} /> {c.phone}</span>
+                    <span className="row row-gap-2"><MapPin size={12} /> {c.city}</span>
+                  </div>
 
-            <div className="row row-between" style={{ paddingTop: 12, borderTop: '1px solid var(--border-inner)' }}>
-              <div className="stack" style={{ gap: 2 }}>
-                <div className="split-label">{lang === 'ta' ? 'அசல்' : 'Principal'}</div>
-                <Money amount={c.principal_outstanding} tone="outstanding" className="font-semibold" />
-              </div>
-              <div className="stack" style={{ gap: 2 }}>
-                <div className="split-label">{lang === 'ta' ? 'வட்டி' : 'Interest'}</div>
-                <Money amount={c.interest_outstanding} tone="outstanding" className="font-semibold" />
-              </div>
-              <div className="stack" style={{ gap: 2, textAlign: 'right' }}>
-                <div className="split-label">{lang === 'ta' ? 'நம்பகம்' : 'Trust'}</div>
-                <div className="tabular font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {c.trust_score === null || c.trust_score === undefined
-                    ? (lang === 'ta' ? 'புதியது' : 'New')
-                    : `${c.trust_score}/100`}
+                  <div className="row row-between" style={{ paddingTop: 12, borderTop: '1px solid var(--border-inner)' }}>
+                    <div className="stack" style={{ gap: 2 }}>
+                      <div className="split-label">{lang === 'ta' ? 'அசல்' : 'Principal'}</div>
+                      <Money amount={c.principal_outstanding} tone="outstanding" className="font-semibold" />
+                    </div>
+                    <div className="stack" style={{ gap: 2 }}>
+                      <div className="split-label">{lang === 'ta' ? 'வட்டி' : 'Interest'}</div>
+                      <Money amount={c.interest_outstanding} tone="outstanding" className="font-semibold" />
+                    </div>
+                    <div className="stack" style={{ gap: 2, textAlign: 'right' }}>
+                      <div className="split-label">{lang === 'ta' ? 'நம்பகம்' : 'Trust'}</div>
+                      <div className="tabular font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        {c.trust_score === null || c.trust_score === undefined
+                          ? (lang === 'ta' ? 'புதியது' : 'New')
+                          : `${c.trust_score}/100`}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ marginTop: 10 }}>
+                    <ProgressBar value={c.trust_score ?? 0} max={100} color="var(--text-muted)" height={3} />
+                  </div>
+                </button>
+
+                <div className={`expandable-content customer-expanded-inner`} data-open={expanded} aria-hidden={!expanded}>
+                  <div className="expandable-content-inner">
+                    <div className="customer-details text-sm">
+                      <div className="row row-between row-gap-2">
+                        <span className="muted">{lang === 'ta' ? 'வாடிக்கையாளர் குறியீடு' : 'Customer code'}</span>
+                        <span className="tabular font-medium">{c.customer_code}</span>
+                      </div>
+                      <div className="row row-between row-gap-2">
+                        <span className="muted">{lang === 'ta' ? 'கடன்கள் / வசூல்' : 'Loans / payments'}</span>
+                        <span className="tabular font-medium">{c.loan_count || 0} / {c.payment_count || 0}</span>
+                      </div>
+                      {c.address && (
+                        <div>
+                          <div className="muted">{lang === 'ta' ? 'முகவரி' : 'Address'}</div>
+                          <div className="tamil-text" style={{ marginTop: 2 }}>{c.address}</div>
+                        </div>
+                      )}
+                      {c.notes && (
+                        <div>
+                          <div className="muted">{lang === 'ta' ? 'குறிப்புகள்' : 'Notes'}</div>
+                          <div className="tamil-text" style={{ marginTop: 2 }}>{c.notes}</div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
-            <div style={{ marginTop: 10 }}>
-              <ProgressBar
-                value={c.trust_score ?? 0}
-                max={100}
-                color="var(--text-muted)"
-                height={3}
-              />
-            </div>
-          </div>
-        ))
+
+                <div className="customer-card-footer">
+                  <button
+                    type="button"
+                    className="customer-expand-btn"
+                    aria-expanded={expanded}
+                    aria-label={`${expanded ? (lang === 'ta' ? 'சுருக்கு' : 'Collapse') : (lang === 'ta' ? 'விரிவாக்கு' : 'Expand')} ${c.full_name}`}
+                    onClick={() => setExpandedId(expanded ? null : c.id)}
+                  >
+                    {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                    {expanded ? (lang === 'ta' ? 'சுருக்கு' : 'Collapse') : (lang === 'ta' ? 'விரிவாக்கு' : 'Expand')}
+                  </button>
+                </div>
+              </m.article>
+            );
+          })}
+        </AnimatePresence>
       )}
 
       {/* Customer 360 Ledger Modal */}
       {detail && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setDetail(null)}>
           <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -513,10 +605,12 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
             )}
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Edit Customer Modal */}
       {editTarget && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setEditTarget(null)}>
           <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -612,10 +706,12 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* One-Time Temporary Portal Credentials Modal */}
       {portalCreds && (
+          <ModalPortal>
         <div className="modal-backdrop" onClick={() => setPortalCreds(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
             <div className="modal-header">
@@ -666,6 +762,7 @@ export default function CustomersView({ lang, refreshKey, onOpenAddCustomer }) {
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Mandatory Reason Modal for Customer Delete / Deactivate */}

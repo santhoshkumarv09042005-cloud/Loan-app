@@ -15,7 +15,8 @@ import {
 import { apiFetch } from '../api/client';
 import { formatINR, translations } from '../i18n/translations';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { INR, Money, Skeleton, EmptyState, LineChart, DonutChart, Sparkline } from './ui';
+import { INR, Money, AnimatedINR, AnimatedMoney, Skeleton, EmptyState, LineChart, DonutChart, Sparkline } from './ui';
+import ReorderList from '../motion/ReorderList';
 
 export default function DashboardView({
   data,
@@ -36,6 +37,29 @@ export default function DashboardView({
 
   const [roleLoans, setRoleLoans] = useState([]);
   const [pendingKycCustomers, setPendingKycCustomers] = useState([]);
+  const [routeOrder, setRouteOrder] = useState([]);
+  const routeStorageKey = isAgent && user?.id && organization?.id
+    ? `financepro:route-order:${organization.id}:${user.id}`
+    : '';
+
+  useEffect(() => {
+    const source = (data?.upcoming_dues || []).slice(0, 8);
+    if (!routeStorageKey) {
+      setRouteOrder([]);
+      return;
+    }
+    let saved = [];
+    try {
+      const parsed = JSON.parse(localStorage.getItem(routeStorageKey) || '[]');
+      if (Array.isArray(parsed)) saved = parsed.map(String);
+    } catch {
+      saved = [];
+    }
+    const currentIds = new Set(source.map((d) => String(d.id)));
+    const kept = saved.filter((id, index) => currentIds.has(id) && saved.indexOf(id) === index);
+    const missing = source.map((d) => String(d.id)).filter((id) => !kept.includes(id));
+    setRouteOrder([...kept, ...missing]);
+  }, [data, routeStorageKey]);
 
   useEffect(() => {
     if (!isOfficer && !isManager) return;
@@ -114,6 +138,13 @@ export default function DashboardView({
   }
 
   const { kpis, upcoming_dues, recent_payments, pending_promises } = data;
+  const duesById = new Map(upcoming_dues.slice(0, 8).map((d) => [String(d.id), d]));
+  const orderedRouteIds = Array.from(
+    new Set([
+      ...routeOrder.filter((id) => duesById.has(id)),
+      ...Array.from(duesById.keys()),
+    ])
+  );
 
   const collectedPct = kpis.total_disbursed
     ? Math.round((kpis.total_collected / kpis.total_disbursed) * 100)
@@ -175,7 +206,7 @@ export default function DashboardView({
               </button>
             )}
             {can('loans', 'create') && !isAgent && (
-              <button className="btn btn-primary" onClick={onOpenCreateLoan}>
+              <button className="btn btn-primary" onClick={onOpenCreateLoan} data-magnetic>
                 <span style={{ fontSize: 16, lineHeight: 0 }}>+</span>{' '}
                 {isOfficer ? (lang === 'ta' ? 'புதிய விண்ணப்பம்' : 'New Application') : t.actions.createLoan}
               </button>
@@ -207,9 +238,19 @@ export default function DashboardView({
               title={lang === 'ta' ? 'இன்று நிலுவைகள் இல்லை' : 'All assigned collections are up to date'}
             />
           ) : (
-            <div className="stack stack-gap-2">
-              {upcoming_dues.slice(0, 8).map((due) => (
-                <div key={due.id} className="list-item row row-between row-wrap row-gap-3">
+            <ReorderList
+              ids={orderedRouteIds}
+              itemsById={duesById}
+              label={lang === 'ta' ? 'வசூல் வரிசை உருப்படி' : 'Collection route item'}
+              onReorder={(next) => {
+                const valid = next.filter((id) => duesById.has(id));
+                setRouteOrder(valid);
+                if (routeStorageKey) {
+                  try { localStorage.setItem(routeStorageKey, JSON.stringify(valid)); } catch { /* storage unavailable */ }
+                }
+              }}
+              renderItem={(due) => (
+                <div className="list-item row row-between row-wrap row-gap-3" style={{ flex: 1 }}>
                   <div style={{ minWidth: 0 }}>
                     <div className="cell-strong tamil-text">{due.customer_name}</div>
                     <div className="cell-sub">
@@ -240,8 +281,8 @@ export default function DashboardView({
                     )}
                   </div>
                 </div>
-              ))}
-            </div>
+              )}
+            />
           )}
         </div>
       )}
@@ -350,11 +391,11 @@ export default function DashboardView({
       )}
 
       {/* KPI row */}
-      <div className="col-3 card kpi-card">
+      <div className="col-3 card kpi-card" data-spotlight>
         <div className="kpi-head">
           <div>
             <div className="kpi-label">{lang === 'ta' ? 'வழங்கப்பட்ட அசல்' : 'Principal Disbursed'}</div>
-            <div className="kpi-value"><INR amount={kpis.total_disbursed} /></div>
+            <div className="kpi-value"><AnimatedINR amount={kpis.total_disbursed} animateOnMount /></div>
           </div>
           <div className="kpi-icon"><IndianRupee size={17} strokeWidth={1.8} /></div>
         </div>
@@ -370,12 +411,12 @@ export default function DashboardView({
         </div>
       </div>
 
-      <div className="col-3 card kpi-card">
+      <div className="col-3 card kpi-card" data-spotlight>
         <div className="kpi-head">
           <div>
             <div className="kpi-label">{t.kpis.totalCollected}</div>
             <div className="kpi-value">
-              <Money amount={kpis.total_collected} tone="received" decimals />
+              <AnimatedMoney amount={kpis.total_collected} tone="received" decimals animateOnMount />
             </div>
           </div>
           <div className="kpi-icon success"><CheckCircle2 size={17} strokeWidth={1.8} /></div>
@@ -389,12 +430,12 @@ export default function DashboardView({
         </div>
       </div>
 
-      <div className="col-3 card kpi-card">
+      <div className="col-3 card kpi-card" data-spotlight>
         <div className="kpi-head">
           <div>
             <div className="kpi-label">{t.kpis.overdueAmount}</div>
             <div className="kpi-value">
-              <Money amount={kpis.overdue_amount} tone="overdue" decimals />
+              <AnimatedMoney amount={kpis.overdue_amount} tone="overdue" decimals animateOnMount />
             </div>
           </div>
           <div className={`kpi-icon ${kpis.overdue_amount > 0 ? 'danger' : 'neutral'}`}>
@@ -409,11 +450,11 @@ export default function DashboardView({
         </div>
       </div>
 
-      <div className="col-3 card kpi-card">
+      <div className="col-3 card kpi-card" data-spotlight>
         <div className="kpi-head">
           <div>
             <div className="kpi-label">{lang === 'ta' ? 'எதிர்பார்க்கப்படும் வசூல்' : 'Expected Collections'}</div>
-            <div className="kpi-value"><Money amount={expectedCollections} tone="outstanding" decimals /></div>
+            <div className="kpi-value"><AnimatedMoney amount={expectedCollections} tone="outstanding" decimals animateOnMount /></div>
           </div>
           <div className="kpi-icon"><CalendarClock size={17} strokeWidth={1.8} /></div>
         </div>
